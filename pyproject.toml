@@ -9,7 +9,7 @@ description = "Post-quantum cryptography inventory for code, cloud and live endp
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
-authors = [{ name = "shorcheck contributors" }]
+authors = [{ name = "Rounak Saraf" }]
 keywords = ["post-quantum", "pqc", "cryptography", "inventory", "cbom", "tls", "ml-kem"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -24,6 +24,11 @@ dependencies = [
     "cryptography>=42",   # X.509 parsing of the server certificate (metadata only)
     "dnspython>=2.4",     # DNSSEC record lookups
 ]
+
+[project.urls]
+Homepage = "https://github.com/Rounak183/shorcheck"
+Issues = "https://github.com/Rounak183/shorcheck/issues"
+Roadmap = "https://github.com/Rounak183/shorcheck/blob/main/ROADMAP.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff>=0.4"]
