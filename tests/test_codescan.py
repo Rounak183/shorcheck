@@ -355,3 +355,82 @@ def test_cli_code_markdown_stdout(capsys):
 def test_cli_code_bad_path(tmp_path, capsys):
     assert cli.main(["code", str(tmp_path / "missing")]) == 2
     assert "could not scan" in capsys.readouterr().err
+
+
+# --- tuning from the corpus review (see REVIEW.md in the corpus results) -----------
+
+
+def test_tuned_test_paths():
+    assert src.code_kind("accounts/tests.py") == "test"
+    assert src.code_kind("tap/fixtures.ts") == "test"
+    assert src.code_kind("test-d/api.ts") == "test"
+    assert src.code_kind("tag/internal/tagtest/tagtest.go") == "test"
+    assert src.code_kind("pkg/testutil/keys.go") == "test"
+    assert src.code_kind("releases/latest/main.go") == "production"
+    assert src.code_kind("cookbook/jwe.mjs") == "example"
+
+
+def test_js_create_sign_needs_node_crypto():
+    assert detect_js("jws.createSign({ header, privateKey })\n") == []
+    assert [h.rule_id for h in detect_js("const s = crypto.createSign('SHA256');\n")] == [SIG]
+
+
+def test_python_digest_size_is_not_hashing():
+    code = "from hashlib import sha1\nsalt = os.urandom(sha1().digest_size)\n"
+    assert detect_python(code) == []
+
+
+def test_python_hash_context_window():
+    code = (
+        "import hashlib\n"
+        "def stats(user):\n"
+        "    key = 'k:%s' % hashlib.md5(user).hexdigest()\n"
+        "    return cache.get(key)\n"
+    )
+    (h,) = detect_python(code)
+    assert h.non_security
+
+
+def test_nginx_pq_group_is_positive():
+    hits = detect_nginx("ssl_ecdh_curve X25519MLKEM768:X25519;\n")
+    assert [h.rule_id for h in hits] == [PQ]
+
+
+def test_go_jwt_signing_methods():
+    code = (
+        "t := jwt.NewWithClaims(jwt.SigningMethodRS256, c)\n"
+        "u := jwt.NewWithClaims(jwt.SigningMethodNone, c)\n"
+        "v := jwt.NewWithClaims(jwt.SigningMethodHS256, c)\n"
+    )
+    assert [h.rule_id for h in detect_go(code)] == [SIG, JWT, None]
+
+
+def test_hybrid_kex_is_downgraded(tmp_path):
+    (tmp_path / "hybrid.go").write_text(
+        'package x\n\nimport (\n\t"crypto/ecdh"\n\t"crypto/mlkem"\n)\n'
+    )
+    (tmp_path / "classic.go").write_text('package x\n\nimport "crypto/ecdh"\n')
+    result = scan_code([str(tmp_path)])
+    kex = {f.properties["path"]: f for f in result.findings if f.rule_id == KEX}
+    assert (
+        kex["hybrid.go"].severity.value == "low" and kex["hybrid.go"].properties["possible_hybrid"]
+    )
+    assert kex["classic.go"].severity.value == "high"
+
+
+def test_example_key_is_downgraded(tmp_path):
+    (tmp_path / "docs").mkdir()
+    body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2"
+    (tmp_path / "docs" / "usage.md").write_text(
+        f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"
+    )
+    (f,) = scan_code([str(tmp_path)]).findings
+    assert f.rule_id == SECRET and f.severity.value == "low"
+    assert body not in scan_code([str(tmp_path)]).to_json()
+
+
+def test_go_rsa_encryption_is_key_transport():
+    hits = detect_go(
+        "wrappedKey, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pk, fileKey, label)\n"
+    )
+    assert [(h.rule_id, h.algorithm) for h in hits] == [(KEX, "RSA-OAEP")]

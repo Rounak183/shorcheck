@@ -68,13 +68,36 @@ TEST_DIRS = {
     "fixtures",
     "e2e",
     "conformance",
+    "test-d",  # TypeScript type tests (tsd)
 }
 _TEST_FILE = re.compile(
-    r"(^test_.*\.py$|_test\.py$|^conftest\.py$|_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$)"
+    r"(^test_.*\.py$|_test\.py$|^tests?\.py$|^conftest\.py$|_test\.go$"
+    r"|\.(test|spec)\.[cm]?[jt]sx?$|^fixtures?\.[\w.]+$|_fixtures?\.[\w.]+$)"
 )
+
+
+def _is_test_dir(d: str) -> bool:
+    """``tests``, ``testutil``, ``unittests``, ``tagtest``... but not ``latest`` or ``contest``."""
+    if d in TEST_DIRS or d.startswith("test"):
+        return True
+    return d.endswith(("test", "tests", "testing")) and d not in ("latest", "contest", "attest")
+
+
 # Path parts that mark examples and documentation: still counted, but labelled,
 # because "example shows how to use RSA" is not the same as "our service uses RSA".
-EXAMPLE_DIRS = {"example", "examples", "sample", "samples", "demo", "demos", "docs", "doc"}
+EXAMPLE_DIRS = {
+    "example",
+    "examples",
+    "sample",
+    "samples",
+    "demo",
+    "demos",
+    "docs",
+    "doc",
+    "cookbook",
+    "tutorial",
+    "tutorials",
+}
 DOC_SUFFIXES = {".md", ".rst", ".txt", ".adoc"}
 
 PY = {".py"}
@@ -89,7 +112,7 @@ def code_kind(rel_path: str) -> str:
     parts = rel_path.replace("\\", "/").split("/")
     dirs = [p.lower() for p in parts[:-1]]
     name = parts[-1]
-    if any(d in TEST_DIRS for d in dirs) or _TEST_FILE.search(name):
+    if any(_is_test_dir(d) for d in dirs) or _TEST_FILE.search(name):
         return "test"
     if any(d in EXAMPLE_DIRS for d in dirs) or Path(name).suffix.lower() in DOC_SUFFIXES:
         return "example"

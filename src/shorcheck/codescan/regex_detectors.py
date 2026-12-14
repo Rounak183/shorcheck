@@ -53,7 +53,7 @@ def _scan(
 def _dedupe(hits: list[Hit]) -> list[Hit]:
     seen, out = set(), []
     for h in hits:
-        key = (h.rule_id, h.algorithm, h.line)
+        key = (h.rule_id, h.algorithm.removeprefix("JWT ").split(" ")[0], h.line)
         if key not in seen:
             seen.add(key)
             out.append(h)
@@ -153,7 +153,10 @@ JS_PATTERNS = [
         lambda m: (KEX, "DH/ECDH (crypto.diffieHellman)", ""),
     ),
     (
-        re.compile(rf"\bcreate(?:Sign|Verify)\s*\(\s*{_Q}?([\w-]*)"),
+        # Node's crypto.createSign('SHA256'); not jws.createSign({...}) (a JWS stream)
+        re.compile(
+            rf"(?:\bcrypto\.create(?:Sign|Verify)\s*\(\s*|(?<![.\w])create(?:Sign|Verify)\s*\(\s*(?={_Q})){_Q}?([\w-]*)"
+        ),
         "js:crypto.createSign",
         lambda m: (SIG, "classical signature (RSA/ECDSA/DSA, from the key)", m.group(1)),
     ),
@@ -306,6 +309,64 @@ def detect_go(text: str) -> list[Hit]:
             hits.append(
                 Hit(TLS, _GO_OLD_TLS[m.group(1)], "go:tls.Config.MinVersion", no, redact(line), "")
             )
+        # RSA encryption = key transport (the import alone can't tell sign from encrypt)
+        m = re.search(
+            r"\brsa\.(EncryptOAEP|DecryptOAEP|EncryptPKCS1v15|DecryptPKCS1v15\w*)\s*\(", s
+        )
+        if m:
+            algo = "RSA-OAEP" if "OAEP" in m.group(1) else "RSA PKCS#1 v1.5 encryption"
+            hits.append(
+                Hit(
+                    KEX,
+                    algo,
+                    f"go:rsa.{m.group(1)}",
+                    no,
+                    redact(line),
+                    "RSA encryption = key transport",
+                )
+            )
+        # golang-jwt: jwt.SigningMethodRS256 etc.
+        m = re.search(
+            r"\bjwt\.(SigningMethod(?:RS|ES|PS)\d{3}|SigningMethodEdDSA|SigningMethodNone|UnsafeAllowNoneSignatureType|SigningMethodHS\d{3})\b",
+            s,
+        )
+        if m:
+            name = m.group(1)
+            if "None" in name:
+                hits.append(
+                    Hit(
+                        JWT,
+                        'JWT alg "none" (golang-jwt)',
+                        "go:jwt.SigningMethodNone",
+                        no,
+                        redact(line),
+                        "",
+                    )
+                )
+            elif "HS" in name:
+                hits.append(
+                    Hit(
+                        None,
+                        f"JWT {name[13:]} (HMAC)",
+                        "go:jwt.SigningMethod",
+                        no,
+                        redact(line),
+                        "",
+                        purpose=Purpose.SYMMETRIC,
+                        quantum_risk=QuantumRisk.LOW,
+                    )
+                )
+            else:
+                hits.append(
+                    Hit(
+                        SIG,
+                        f"JWT {name[13:]} signature",
+                        "go:jwt.SigningMethod",
+                        no,
+                        redact(line),
+                        "",
+                    )
+                )
         if re.search(r"\btls\.X25519MLKEM768\b|\bmlkem\.(?:New|Generate)", s):
             hits.append(
                 Hit(
@@ -370,7 +431,18 @@ def detect_nginx(text: str) -> list[Hit]:
                     )
                 )
         m = re.match(r"ssl_ecdh_curve\s+([^;]+);?", s)
-        if m and "mlkem" not in m.group(1).lower() and m.group(1).strip() != "auto":
+        if m and "mlkem" in m.group(1).lower():
+            hits.append(
+                Hit(
+                    PQ,
+                    "X25519MLKEM768 (TLS group)",
+                    "conf:nginx.ssl_ecdh_curve",
+                    no,
+                    redact(line),
+                    "post-quantum hybrid group offered",
+                )
+            )
+        elif m and m.group(1).strip() != "auto":
             hits.append(
                 Hit(
                     KEX,

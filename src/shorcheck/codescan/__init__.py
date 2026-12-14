@@ -30,12 +30,13 @@ from ..model import (
     Finding,
     Owner,
     OwnerKind,
+    Purpose,
     ScanResult,
     Severity,
     utc_now,
 )
 from . import regex_detectors as rx
-from .hits import HASH, Hit
+from .hits import HASH, KEX, PQ, SECRET, Hit
 from .python_detector import detect_python
 from .rules import CODE_RULES
 from .source import (
@@ -226,8 +227,27 @@ def to_inventory(
             severity = Severity.LOW
             notes = "; ".join(dict.fromkeys(h.note for h, _ in items if h.note))
             description += f" Here it is likely a non-security use ({notes})."
+        possible_hybrid = False
+        if rule_id == KEX and any(
+            h.rule_id == PQ and h.get_purpose() == Purpose.KEY_EXCHANGE for h in hits
+        ):
+            # X25519 next to ML-KEM in one file is usually a hybrid key exchange,
+            # which is quantum-safe as long as either half holds.
+            possible_hybrid = True
+            severity = Severity.LOW
+            description += (
+                " The same file also uses a post-quantum KEM, so this is probably the "
+                "classical half of a hybrid key exchange; check that no classical-only "
+                "path remains."
+            )
+        if rule_id == SECRET and kind == "example":
+            severity = Severity.LOW
+            description += (
+                " It is in documentation or example code, so it is probably a published "
+                "sample key; make sure it is not used anywhere real."
+            )
         quantum = r.quantum_risk
-        if rule_id == "HYG-SECRET-001":
+        if rule_id == SECRET:
             quantum = max((h.get_quantum_risk() for h, _ in items), key=_risk_rank)
         findings.append(
             Finding(
@@ -247,6 +267,7 @@ def to_inventory(
                     "code_kind": kind,
                     "test_code": kind == "test",
                     "likely_non_security": non_security,
+                    "possible_hybrid": possible_hybrid,
                 },
             )
         )

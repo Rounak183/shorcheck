@@ -13,3 +13,13 @@ tested without a network. They contain only public handshake data.
 
 Synthetic messages (HelloRetryRequest, fragmented records, ...) are built in
 the tests themselves.
+
+## Code scanner fixtures
+
+`code/sample_repo/` is a small synthetic repository for `shorcheck code`: one
+file per language and config type with known lines to find (and lines that must
+*not* be found: comments, strings, TLS 1.2 minimums, SHA-256). It is never
+imported or executed. `keys/server.key` is a fake RSA key header with fake base64
+content; the tests check that the content never appears in any report.
+`node_modules/`, `vendor/` and `static/app.min.js` check that vendored and
+minified files are skipped.

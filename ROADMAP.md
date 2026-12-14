@@ -9,6 +9,23 @@ TLS (hybrid X25519MLKEM768 support via a hand-built ClientHello, legacy versions
 static RSA key exchange, certificate), SSH KEXINIT, DNSSEC; rules with quantum risk
 classes; Markdown and JSON reports; `shorcheck` CLI (alias `portero`).
 
+## M1.5: basic code scan (done)
+
+`shorcheck code PATH|GIT_URL`: a first, simple scanner for source code and
+configuration, so teams can see where classical crypto lives in their repos.
+
+- Python via `ast` (pyca/cryptography, PyCryptodome, paramiko, PyJWT/python-jose,
+  hashlib, ssl, liboqs); JS/TS, Go, nginx/Apache, sshd_config, Terraform SSL
+  policies and DB connection strings via careful line patterns.
+- Committed private keys reported by path and type only; all snippets redacted.
+- Rules `PQC-CODE-*`, `HYG-CODE-*`, `HYG-SECRET-001` with the same quantum risk classes.
+- Test code tagged and left out of the counts; owners from `CODEOWNERS`.
+- Validation corpus (`corpus/repos.txt`, `scripts/run_corpus.py`) with a reviewed
+  false-positive rate before release.
+
+Next small steps: per-repo overrides for test folders (`.shorcheck.toml`),
+call-level Go detection, Java/Kotlin (`KeyPairGenerator`, `Cipher.getInstance`).
+
 ## M2: Google Cloud collectors
 
 Read the configuration behind the endpoints, so findings can be attributed to the
@@ -34,8 +51,9 @@ setting and the owner that controls it (provider vs. team).
   between endpoint, certificate and key).
 - SARIF output for code-scanning UIs.
 - A ready-made CI job (GitHub Actions / GitLab CI).
-- Source code: wrap an existing code scanner (e.g. CBOMkit / sonar-cryptography)
-  and merge its CBOM into ours, rather than building another one.
+- Source code, deep scan: wrap an existing code scanner (e.g. CBOMkit /
+  sonar-cryptography, with data-flow analysis) and merge its CBOM into ours. The
+  M1.5 pattern scanner stays as the fast, dependency-free first pass.
 
 ## M4: more clouds, policies and runtime
 

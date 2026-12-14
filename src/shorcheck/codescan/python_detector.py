@@ -115,7 +115,7 @@ _JWT_FUNCS = {"jwt.encode", "jwt.decode", "jose.jwt.encode", "jose.jwt.decode"}
 _NON_SECURITY = re.compile(
     r"cache|etag|checksum|fingerprint|dedup|md5sum|content_md5|content-md5|gravatar|"
     r"file_?hash|filename|cache_?key|hash_?key|bucket|shard|partition|uuid|git|"
-    r"identicon|color|colour",
+    r"identicon|avatar|email|color|colour",
     re.I,
 )
 _PQ_NAME = re.compile(r"kyber|ml-?kem|dilithium|ml-?dsa|falcon|sphincs|slh-?dsa|frodo|hqc|mceliece")
@@ -302,6 +302,13 @@ class _Visitor(ast.NodeVisitor):
                     self._hit(node, rule, algo, f"py:{q}", "", purpose=purpose, quantum_risk=risk)
 
     def _hash_hit(self, node: ast.Call, algo: str, detector: str, note: str) -> None:
+        # sha1().digest_size only reads a constant; nothing is hashed.
+        if not node.args and getattr(node, "_attr_parent", None) in (
+            "digest_size",
+            "block_size",
+            "name",
+        ):
+            return
         for kw in node.keywords:
             if kw.arg == "usedforsecurity" and isinstance(kw.value, ast.Constant):
                 if kw.value.value is False:
@@ -309,7 +316,9 @@ class _Visitor(ast.NodeVisitor):
                         node, HASH, algo, detector, "usedforsecurity=False", non_security=True
                     )
                     return
-        context = self.lines[node.lineno - 1] + " " + " ".join(self.func_stack)
+        # the line, two lines either side, and the enclosing function names
+        window = self.lines[max(0, node.lineno - 3) : node.lineno + 2]
+        context = " ".join(window) + " " + " ".join(self.func_stack)
         m = _NON_SECURITY.search(context)
         if m:
             self._hit(
@@ -366,6 +375,8 @@ def _mark_parent_calls(tree: ast.AST) -> None:
     ``key.sign(data, padding.PKCS1v15(), ...)`` (signature).
     """
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call):
+            node.value._attr_parent = node.attr  # type: ignore[attr-defined]
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             for arg in [*node.args, *(k.value for k in node.keywords)]:
                 if isinstance(arg, ast.Call):

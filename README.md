@@ -8,8 +8,9 @@ shorcheck builds an evidence-based inventory of the cryptography your systems
 actually use, rates each item's exposure to a future quantum computer, and writes a
 report you can hand to an auditor or regulator.
 
-Milestone M1 (this release) covers **live endpoints**: TLS, SSH and DNSSEC. Cloud
-configuration collectors and CBOM output follow (see [ROADMAP.md](ROADMAP.md)).
+Milestone M1 covers **live endpoints**: TLS, SSH and DNSSEC. M1.5 adds a first,
+simple **code and configuration scanner** (`shorcheck code`). Cloud configuration
+collectors and CBOM output follow (see [ROADMAP.md](ROADMAP.md)).
 
 ## Why
 
@@ -51,6 +52,10 @@ This installs the `shorcheck` command. El Portero fans can type `portero` instea
 shorcheck scan cloudflare.com google.com github.com --ssh github.com
 shorcheck scan api.example.com:8443 --owner platform-team --format json --out scan.json
 shorcheck scan example.org --no-dns --timeout 10
+
+shorcheck code ./my-service --owner payments
+shorcheck code https://github.com/org/repo ./other-repo --format json --out code.json
+shorcheck code ./my-service --include-tests
 ```
 
 | Option | Meaning |
@@ -62,6 +67,11 @@ shorcheck scan example.org --no-dns --timeout 10
 | `--owner TEAM` | record the owning team on every item |
 | `--no-dns` | skip DNSSEC |
 
+`shorcheck code PATH|GIT_URL ...` takes local folders and public `https://` git
+URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
+afterwards). It accepts `--owner`, `--format`, `--out`, and `--include-tests`
+(count findings in test code in the summary; they are always listed).
+
 ## What is checked
 
 | Check | How |
@@ -72,6 +82,42 @@ shorcheck scan example.org --no-dns --timeout 10
 | Negotiated version and cipher, certificate key type/size, signature algorithm, issuer, expiry, chain validity | Normal handshake via Python's `ssl` |
 | SSH key exchange and host key algorithms, post-quantum hybrids (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`) | Read the server's KEXINIT, then disconnect |
 | DNSSEC | DNSKEY at the zone, DS at the parent, DNSKEY at the parent; algorithms recorded |
+
+### Code and configuration (`shorcheck code`)
+
+Files are read as text. Nothing from the repository is imported, built, executed
+or installed. Skipped: `.git`, `node_modules`, `.venv`/`venv`, `dist`, `build`,
+`vendor`, `third_party` and similar folders, minified bundles, binary files and
+files over 1 MB. Findings in test folders/files are tagged `test` and left out of
+the summary counts; examples and docs are tagged `example`. Owners come from
+`--owner` or the repository's `CODEOWNERS`.
+
+| Language / file | How | What |
+|---|---|---|
+| Python | syntax tree (`ast`), calls resolved through the file's imports | `cryptography` (RSA/EC/DSA/DH keys, ECDH, X25519/X448, Ed25519, OAEP, PKCS#1 v1.5 encrypt vs. sign, MD5/SHA-1, 3DES/RC4), PyCryptodome (`RSA/ECC/DSA`, `PKCS1_OAEP`, signatures, DES/3DES/RC4), `paramiko` key classes, PyJWT / python-jose `algorithm(s)=`, `verify_signature: False`, `hashlib.md5/sha1` (with `usedforsecurity=False` and cache/checksum context noted), `ssl.PROTOCOL_TLSv1*` and `minimum_version` below 1.2; positive: liboqs `oqs.KeyEncapsulation/Signature`, pyca ML-KEM |
+| JavaScript / TypeScript | line patterns | Node `crypto` (`generateKeyPair('rsa'\|'ec'\|...)`, `createECDH`, `createDiffieHellman`, `createSign`, `publicEncrypt`, `createHash('md5'\|'sha1')`, DES/RC4 ciphers), `tls` `minVersion`/`secureProtocol` below TLS 1.2, WebCrypto algorithm names, `jsonwebtoken` / `jose` algorithms (incl. `ECDH-ES`, `RSA-OAEP`, `'none'`, `UnsecuredJWT`); positive: ML-KEM / ML-DSA names |
+| Go | imports and line patterns | `crypto/rsa`, `ecdsa`, `ed25519`, `dsa`, `elliptic`, `ecdh`, `x/crypto/curve25519`, `md5`, `sha1`, `des`, `rc4`; `rsa.EncryptOAEP` (key transport); `tls.Config` `MinVersion` below TLS 1.2 and `CurvePreferences` without the hybrid; golang-jwt signing methods; positive: `crypto/mlkem`, `tls.X25519MLKEM768`, CIRCL ML-KEM/ML-DSA |
+| nginx / Apache | line patterns | `ssl_protocols` / `SSLProtocol` allowing SSLv3, TLS 1.0, TLS 1.1; weak `ssl_ciphers`; `ssl_ecdh_curve` with or without `X25519MLKEM768` |
+| `sshd_config` / `ssh_config` | line patterns | `KexAlgorithms` without (or with) `mlkem768x25519` / `sntrup761x25519`, `HostKeyAlgorithms`, legacy `Ciphers` |
+| Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive) |
+| any text file | line patterns | committed PEM private keys (path and key type only, never the key); database connection strings with `sslmode=disable\|allow\|prefer`, `ssl-mode=DISABLED\|PREFERRED`, `useSSL=false` |
+
+Evidence for each finding: repository, commit SHA, file:line, a redacted snippet
+(at most 120 characters; passwords in URLs, secret-looking assignments, tokens
+and long base64/hex strings are replaced), the detector id and a command to
+reproduce it.
+
+**Limitations.** Detection is pattern-based: an algorithm chosen at runtime
+(from a variable or config) is not seen, and there is no data-flow analysis.
+A finding shows that code *can* use an algorithm, not what the key protects. In
+a crypto library's own repository, most findings describe what the library
+offers, not what anyone deploys. Hand-written protocol math (e.g. `pow(g, x, p)`)
+is not detected. The reports repeat these limitations.
+
+**Validation corpus.** `corpus/repos.txt` lists public repositories (JWT and SSH
+libraries, post-quantum users, ordinary Flask/Django/Express/Go apps, Terraform
+and nginx configs). `python scripts/run_corpus.py OUTDIR` scans them all and
+writes one `SUMMARY.md` plus a JSON and Markdown report per repo.
 
 ## Risk model
 
@@ -101,6 +147,20 @@ DNSSEC, certificate problems.
 | `HYG-SSH-001/002` weak SSH key exchange, `ssh-rsa` signatures | medium / low | high / medium |
 | `HYG-DNS-001` DNSSEC not enabled or chain incomplete | medium | none |
 
+Code rules (`shorcheck code`), one finding per rule and file:
+
+| Rule | Severity | Quantum risk |
+|---|---|---|
+| `PQC-CODE-KEX-001` classical key agreement / key transport (RSA encryption, ECDH, DH, X25519) | high (low when the same file also uses ML-KEM: probably a hybrid) | high |
+| `PQC-CODE-SIG-001` classical signatures and keys (RSA, ECDSA, EdDSA, DSA) | low | medium |
+| `PQC-CODE-PQ-001` post-quantum algorithm in use | info | none |
+| `HYG-CODE-HASH-001` MD5 / SHA-1 | medium (low when likely non-security) | low |
+| `HYG-CODE-TLS-001` TLS below 1.2 allowed | high | high |
+| `HYG-CODE-JWT-001` JWT `alg: none` or signature verification disabled | high | none |
+| `HYG-CODE-CIPHER-001` DES / 3DES / RC4 / Blowfish | medium | low |
+| `HYG-CODE-DB-001` database TLS disabled or optional | medium | none |
+| `HYG-SECRET-001` private key committed | high (low in docs/examples) | medium for RSA/EC/DSA keys, else none |
+
 ## Output
 
 The Markdown report has a summary table per endpoint, the findings (severity,
@@ -123,7 +183,10 @@ Network tests compare the post-quantum result with
 
 Code layout: `tls_wire.py` (the TLS byte format, commented for readers new to it),
 `probes/` (network checks), `inventory.py` (evidence → assets), `rules.py`
-(assets → findings), `report.py`, `cli.py`.
+(assets → findings), `report.py`, `cli.py`. The code scanner lives in
+`codescan/`: `source.py` (checkout, file walk, test tagging, CODEOWNERS),
+`python_detector.py`, `regex_detectors.py`, `redact.py`, `rules.py` (rule texts)
+and `__init__.py` (hits → assets → findings).
 
 Only probe systems you are authorised to test.
 

@@ -1,0 +1,24 @@
+# Validation corpus for `shorcheck code`: public repositories scanned by
+# scripts/run_corpus.py to measure findings and false positives before release.
+# One https git URL per line, then "#" and why it is in the list.
+# Keep clones small: shallow clones only, no giant monorepos (Linux, the Go repo).
+
+# crypto-heavy libraries (expect many findings; most describe what the library offers)
+https://github.com/jpadilla/pyjwt                      # Python JWT library: RS*/ES*/PS* via pyca/cryptography, HS*, alg none handling
+https://github.com/paramiko/paramiko                   # Python SSH: DH/ECDH key exchange, RSA/ECDSA/Ed25519 keys, test keys
+https://github.com/auth0/node-jsonwebtoken             # Node JWT library: algorithms lists, 'none'
+https://github.com/panva/jose                          # JS JOSE: ECDH-ES, RSA-OAEP, WebCrypto, UnsecuredJWT
+
+# post-quantum positive cases
+https://github.com/open-quantum-safe/liboqs-python     # Python liboqs wrapper: oqs.KeyEncapsulation / oqs.Signature
+https://github.com/FiloSottile/age                     # Go file encryption: X25519 recipients plus ML-KEM-768 hybrid (crypto/mlkem)
+
+# ordinary applications (what most teams' repos look like)
+https://github.com/miguelgrinberg/microblog            # Flask tutorial app
+https://github.com/django/djangoproject.com            # Django: the djangoproject.com website
+https://github.com/gothinkster/node-express-realworld-example-app  # Express + jsonwebtoken API
+https://github.com/gothinkster/golang-gin-realworld-example-app    # Go (gin) web service with JWT
+
+# infrastructure / configuration
+https://github.com/terraform-aws-modules/terraform-aws-alb  # Terraform: aws_lb_listener ssl_policy
+https://github.com/h5bp/server-configs-nginx           # nginx TLS configuration snippets
