@@ -7,7 +7,7 @@ evidence on every finding, an owner on every item.
 
 TLS (hybrid X25519MLKEM768 support via a hand-built ClientHello, legacy versions,
 static RSA key exchange, certificate), SSH KEXINIT, DNSSEC; rules with quantum risk
-classes; Markdown and JSON reports; `portero` / `shorcheck` CLI.
+classes; Markdown and JSON reports; `shorcheck` CLI (alias `portero`).
 
 ## M2: Google Cloud collectors
 

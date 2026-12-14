@@ -1,10 +1,10 @@
-*Portero* (Spanish): goalkeeper. shor-portero stops Shor's algorithm before it scores.
+# shorcheck
 
-# shor-portero
+*Portero* (Spanish): goalkeeper. shorcheck is the goalkeeper that stops Shor's algorithm before it scores.
 
 **Post-quantum cryptography inventory for code, cloud and live endpoints.**
 
-shor-portero builds an evidence-based inventory of the cryptography your systems
+shorcheck builds an evidence-based inventory of the cryptography your systems
 actually use, rates each item's exposure to a future quantum computer, and writes a
 report you can hand to an auditor or regulator.
 
@@ -22,7 +22,7 @@ providers already negotiate the hybrid group `X25519MLKEM768` by default.
 
 In practice most findings are not in source code but in configuration and live
 behaviour: TLS policies that still allow TLS 1.0, static RSA key exchange,
-missing DNSSEC, and post-quantum support nobody has tested. shor-portero checks
+missing DNSSEC, and post-quantum support nobody has tested. shorcheck checks
 those directly.
 
 ## Principles
@@ -43,13 +43,13 @@ those directly.
 pip install -e ".[dev]"     # from a checkout; Python >= 3.10
 ```
 
-This installs two identical commands: `portero` and its sober alias `shorcheck`.
+This installs the `shorcheck` command. El Portero fans can type `portero` instead: it is the same command.
 
 ## Use
 
 ```bash
-portero scan cloudflare.com google.com github.com --ssh github.com
-portero scan api.example.com:8443 --owner platform-team --format json --out scan.json
+shorcheck scan cloudflare.com google.com github.com --ssh github.com
+shorcheck scan api.example.com:8443 --owner platform-team --format json --out scan.json
 shorcheck scan example.org --no-dns --timeout 10
 ```
 
@@ -118,7 +118,7 @@ ruff check . && ruff format --check .
 ```
 
 Network tests compare the post-quantum result with
-`openssl s_client -groups X25519MLKEM768`; point `PORTERO_OPENSSL` at an OpenSSL
+`openssl s_client -groups X25519MLKEM768`; point `SHORCHECK_OPENSSL` at an OpenSSL
 3.5+ binary if it is not at `/opt/homebrew/opt/openssl@3/bin/openssl`.
 
 Code layout: `tls_wire.py` (the TLS byte format, commented for readers new to it),

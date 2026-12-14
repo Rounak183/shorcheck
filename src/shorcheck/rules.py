@@ -3,7 +3,7 @@
 Two families:
 
 * ``PQC-*``  quantum exposure. The quantum risk class follows
-  :class:`~shor_portero.model.QuantumRisk`: classical key exchange = high
+  :class:`~shorcheck.model.QuantumRisk`: classical key exchange = high
   (harvest now, decrypt later), classical signatures/certificates = medium,
   symmetric crypto = low.
 * ``HYG-*``  classical hygiene that a regulator will ask about anyway (old TLS

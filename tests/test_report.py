@@ -1,9 +1,9 @@
 import json
 
-from shor_portero.inventory import default_owner, dns_asset, tls_assets
-from shor_portero.model import ScanResult
-from shor_portero.report import render_json, render_markdown
-from shor_portero.rules import evaluate
+from shorcheck.inventory import default_owner, dns_asset, tls_assets
+from shorcheck.model import ScanResult
+from shorcheck.report import render_json, render_markdown
+from shorcheck.rules import evaluate
 
 
 def make_result(make_tls_probe, make_evidence):
@@ -32,7 +32,7 @@ def make_result(make_tls_probe, make_evidence):
         )
     )
     return ScanResult(
-        tool="shor-portero",
+        tool="shorcheck",
         version="0.0.0",
         started_at="t0",
         finished_at="t1",
@@ -46,7 +46,7 @@ def make_result(make_tls_probe, make_evidence):
 def test_markdown(make_tls_probe, make_evidence):
     md = render_markdown(make_result(make_tls_probe, make_evidence))
     for section in (
-        "# shor-portero report",
+        "# shorcheck report",
         "## Summary",
         "## Findings",
         "## Evidence",
@@ -67,7 +67,7 @@ def test_markdown(make_tls_probe, make_evidence):
 def test_json_roundtrip(make_tls_probe, make_evidence):
     result = make_result(make_tls_probe, make_evidence)
     data = json.loads(render_json(result))
-    assert data["tool"] == "shor-portero"
+    assert data["tool"] == "shorcheck"
     assert {a["type"] for a in data["assets"]} == {"endpoint", "certificate", "dns-zone"}
     f = data["findings"][0]
     assert set(f) >= {"rule_id", "severity", "quantum_risk", "owner", "evidence", "recommendation"}

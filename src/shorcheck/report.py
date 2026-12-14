@@ -55,11 +55,11 @@ def render_markdown(result: ScanResult) -> str:
     lines: list[str] = []
     add = lines.append
 
-    add("# shor-portero report")
+    add("# shorcheck report")
     add("")
     add("Post-quantum cryptography inventory for live endpoints.")
     add("")
-    add(f"- Tool: shor-portero {result.version}")
+    add(f"- Tool: shorcheck {result.version}")
     add(f"- Scan window: {result.started_at} to {result.finished_at}")
     add(f"- Targets: {', '.join(result.targets)}")
     add(

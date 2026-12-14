@@ -3,13 +3,13 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "shor-portero"
+name = "shorcheck"
 version = "0.1.0"
 description = "Post-quantum cryptography inventory for code, cloud and live endpoints."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
-authors = [{ name = "shor-portero contributors" }]
+authors = [{ name = "shorcheck contributors" }]
 keywords = ["post-quantum", "pqc", "cryptography", "inventory", "cbom", "tls", "ml-kem"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -29,8 +29,8 @@ dependencies = [
 dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
-portero = "shor_portero.cli:main"
-shorcheck = "shor_portero.cli:main"
+shorcheck = "shorcheck.cli:main"
+portero = "shorcheck.cli:main"  # fun alias
 
 [tool.setuptools.packages.find]
 where = ["src"]

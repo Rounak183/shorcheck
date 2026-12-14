@@ -34,7 +34,7 @@ from .. import __version__
 from ..model import Evidence, utc_now
 
 SSH_MSG_KEXINIT = 20
-CLIENT_IDENT = f"SSH-2.0-shor_portero_{__version__}\r\n".encode()
+CLIENT_IDENT = f"SSH-2.0-shorcheck_{__version__}\r\n".encode()
 
 # Hybrid post-quantum key exchanges in SSH (OpenSSH 9.0 added sntrup761, 9.9 ML-KEM).
 PQ_KEX = {

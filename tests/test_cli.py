@@ -1,8 +1,8 @@
 import pytest
 
-from shor_portero import cli, scanner
-from shor_portero.model import ScanResult
-from shor_portero.scanner import parse_target
+from shorcheck import cli, scanner
+from shorcheck.model import ScanResult
+from shorcheck.scanner import parse_target
 
 
 def test_parse_target():
@@ -18,7 +18,7 @@ def test_cli_wires_arguments(monkeypatch, tmp_path, capsys):
     def fake_scan(tls, ssh, **kw):
         seen.update(tls=tls, ssh=ssh, **kw)
         return ScanResult(
-            tool="shor-portero", version="0", started_at="a", finished_at="b", targets=[]
+            tool="shorcheck", version="0", started_at="a", finished_at="b", targets=[]
         )
 
     monkeypatch.setattr(cli, "scan", fake_scan)
@@ -47,7 +47,7 @@ def test_cli_wires_arguments(monkeypatch, tmp_path, capsys):
     assert seen["tls"] == [("a.test", 444), ("b.test", 8443)]
     assert seen["ssh"] == [("c.test", 22)]
     assert seen["owner"] == "ops" and seen["dns"] is False
-    assert '"tool": "shor-portero"' in out.read_text()
+    assert '"tool": "shorcheck"' in out.read_text()
 
 
 def test_cli_requires_a_target():

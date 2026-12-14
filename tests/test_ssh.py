@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from shor_portero.probes.ssh import SSHParseError, parse_kexinit_payload, parse_packet
+from shorcheck.probes.ssh import SSHParseError, parse_kexinit_payload, parse_packet
 
 
 def name_list(names):

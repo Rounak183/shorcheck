@@ -1,6 +1,6 @@
-"""Command line: ``portero`` (alias ``shorcheck``).
+"""Command line: ``shorcheck`` (fun alias: ``portero``).
 
-portero scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --out report.md
+shorcheck scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --out report.md
 """
 
 from __future__ import annotations
@@ -15,11 +15,11 @@ from .scanner import parse_target, scan
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="portero",
-        description="shor-portero: post-quantum cryptography inventory for code, cloud and "
+        prog="shorcheck",
+        description="shorcheck: post-quantum cryptography inventory for code, cloud and "
         "live endpoints. Read-only: it never completes a key exchange or logs in.",
     )
-    parser.add_argument("--version", action="version", version=f"shor-portero {__version__}")
+    parser.add_argument("--version", action="version", version=f"shorcheck {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("scan", help="probe TLS (and optionally SSH) endpoints")

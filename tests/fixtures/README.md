@@ -1,7 +1,7 @@
 # Byte fixtures
 
 Hex dumps of the first TLS record (or SSH KEXINIT payload) returned by public
-hosts to shor-portero's hand-built hellos, recorded once so the parsers can be
+hosts to shorcheck's hand-built hellos, recorded once so the parsers can be
 tested without a network. They contain only public handshake data.
 
 | File | What |

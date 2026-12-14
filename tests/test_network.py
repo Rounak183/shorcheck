@@ -6,12 +6,12 @@ import subprocess
 
 import pytest
 
-from shor_portero.probes.ssh import probe_ssh
-from shor_portero.probes.tls import check_pq_hybrid
+from shorcheck.probes.ssh import probe_ssh
+from shorcheck.probes.tls import check_pq_hybrid
 
 pytestmark = pytest.mark.network
 
-OPENSSL = os.environ.get("PORTERO_OPENSSL", "/opt/homebrew/opt/openssl@3/bin/openssl")
+OPENSSL = os.environ.get("SHORCHECK_OPENSSL", "/opt/homebrew/opt/openssl@3/bin/openssl")
 
 
 def openssl_pq(host: str) -> bool | None:
@@ -48,7 +48,7 @@ def test_pq_supported_and_matches_openssl(host, expected):
     assert ev.result["status"] == ("supported" if expected else "not_supported")
     ref = openssl_pq(host)
     if ref is None:
-        pytest.skip("OpenSSL >= 3.5 not found; set PORTERO_OPENSSL")
+        pytest.skip("OpenSSL >= 3.5 not found; set SHORCHECK_OPENSSL")
     assert (ev.result["status"] == "supported") == ref
 
 

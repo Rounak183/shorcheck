@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from shor_portero import tls_wire as w
+from shorcheck import tls_wire as w
 
 # --- a tiny independent ClientHello parser, so the tests don't trust the builder ---
 

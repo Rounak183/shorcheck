@@ -2,9 +2,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from shor_portero.inventory import default_owner, dns_asset, ssh_asset, tls_assets
-from shor_portero.model import Finding, OwnerKind, QuantumRisk, Severity
-from shor_portero.rules import cert_expiry, evaluate
+from shorcheck.inventory import default_owner, dns_asset, ssh_asset, tls_assets
+from shorcheck.model import Finding, OwnerKind, QuantumRisk, Severity
+from shorcheck.rules import cert_expiry, evaluate
 
 
 def ids(findings):

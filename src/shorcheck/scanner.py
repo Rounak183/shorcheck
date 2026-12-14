@@ -58,7 +58,7 @@ def scan(
                 assets.append(asset)
 
     return ScanResult(
-        tool="shor-portero",
+        tool="shorcheck",
         version=__version__,
         started_at=started,
         finished_at=utc_now(),

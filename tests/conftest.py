@@ -30,8 +30,8 @@ def fixture_bytes():
 
 # --- synthetic probe results for rule and report tests ---------------------------
 
-from shor_portero.model import Evidence  # noqa: E402
-from shor_portero.probes.tls import TLSProbeResult  # noqa: E402
+from shorcheck.model import Evidence  # noqa: E402
+from shorcheck.probes.tls import TLSProbeResult  # noqa: E402
 
 TS = "2026-01-01T00:00:00Z"
 
