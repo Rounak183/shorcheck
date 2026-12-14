@@ -1,0 +1,76 @@
+"""Command line: ``portero`` (alias ``shorcheck``).
+
+portero scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --out report.md
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import __version__
+from .report import render_json, render_markdown
+from .scanner import parse_target, scan
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="portero",
+        description="shor-portero: post-quantum cryptography inventory for code, cloud and "
+        "live endpoints. Read-only: it never completes a key exchange or logs in.",
+    )
+    parser.add_argument("--version", action="version", version=f"shor-portero {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("scan", help="probe TLS (and optionally SSH) endpoints")
+    s.add_argument("hosts", nargs="*", metavar="HOST[:PORT]", help="TLS endpoints to probe")
+    s.add_argument("--port", type=int, default=443, help="default TLS port (default: 443)")
+    s.add_argument(
+        "--ssh",
+        action="append",
+        default=[],
+        metavar="HOST[:PORT]",
+        help="SSH endpoint to probe (repeatable; default port 22)",
+    )
+    s.add_argument("--format", choices=["md", "json"], default="md", help="report format")
+    s.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
+    s.add_argument("--owner", help="team that owns these endpoints (recorded on every item)")
+    s.add_argument("--no-dns", action="store_true", help="skip the DNSSEC check")
+    s.add_argument("--timeout", type=float, default=5.0, help="per-connection timeout in seconds")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "scan":
+        if not args.hosts and not args.ssh:
+            parser.error("scan: give at least one HOST or --ssh HOST")
+        try:
+            tls_targets = [parse_target(h, args.port) for h in args.hosts]
+            ssh_targets = [parse_target(h, 22) for h in args.ssh]
+        except ValueError as exc:
+            parser.error(f"bad target: {exc}")
+        result = scan(
+            tls_targets,
+            ssh_targets,
+            dns=not args.no_dns,
+            owner=args.owner,
+            timeout=args.timeout,
+        )
+        text = render_json(result) if args.format == "json" else render_markdown(result)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            print(
+                f"wrote {args.out}: {len(result.assets)} assets, {len(result.findings)} findings",
+                file=sys.stderr,
+            )
+        else:
+            sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
