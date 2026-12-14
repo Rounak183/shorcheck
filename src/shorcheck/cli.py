@@ -1,6 +1,7 @@
 """Command line: ``shorcheck`` (fun alias: ``portero``).
 
 shorcheck scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --out report.md
+shorcheck code ./my-service https://github.com/org/repo --owner payments --format json
 """
 
 from __future__ import annotations
@@ -9,7 +10,8 @@ import argparse
 import sys
 
 from . import __version__
-from .report import render_json, render_markdown
+from .codescan import scan_code
+from .report import render_code_markdown, render_json, render_markdown
 from .scanner import parse_target, scan
 
 
@@ -37,7 +39,33 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--owner", help="team that owns these endpoints (recorded on every item)")
     s.add_argument("--no-dns", action="store_true", help="skip the DNSSEC check")
     s.add_argument("--timeout", type=float, default=5.0, help="per-connection timeout in seconds")
+
+    c = sub.add_parser(
+        "code",
+        help="scan source code and config (local folders or public https git URLs)",
+        description="Find cryptography in source code and configuration. Read-only: "
+        "files are read as text; nothing is executed or installed. Git URLs are "
+        "shallow-cloned into a temporary folder that is deleted afterwards.",
+    )
+    c.add_argument("sources", nargs="+", metavar="PATH|GIT_URL", help="folders or https git URLs")
+    c.add_argument("--owner", help="team that owns this code (otherwise CODEOWNERS is used)")
+    c.add_argument("--format", choices=["md", "json"], default="md", help="report format")
+    c.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
+    c.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="count findings in test code in the summary (they are always listed)",
+    )
     return parser
+
+
+def _write(text: str, out: str | None, summary: str) -> None:
+    if out:
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"wrote {out}: {summary}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,15 +88,17 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
         )
         text = render_json(result) if args.format == "json" else render_markdown(result)
-        if args.out:
-            with open(args.out, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            print(
-                f"wrote {args.out}: {len(result.assets)} assets, {len(result.findings)} findings",
-                file=sys.stderr,
-            )
-        else:
-            sys.stdout.write(text)
+        _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
+    elif args.command == "code":
+        result = scan_code(args.sources, owner=args.owner, include_tests=args.include_tests)
+        text = render_json(result) if args.format == "json" else render_code_markdown(result)
+        _write(text, args.out, f"{len(result.findings)} findings in {len(args.sources)} source(s)")
+        if result.environment.get("errors") and len(result.environment["errors"]) == len(
+            args.sources
+        ):
+            for src, err in result.environment["errors"].items():
+                print(f"could not scan {src}: {err}", file=sys.stderr)
+            return 2
     return 0
 
 

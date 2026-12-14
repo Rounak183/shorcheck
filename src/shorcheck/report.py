@@ -49,6 +49,8 @@ def render_json(result: ScanResult) -> str:
 
 
 def render_markdown(result: ScanResult) -> str:
+    if result.environment.get("scan_type") == "code":
+        return render_code_markdown(result)
     assets = {a.id: a for a in result.assets}
     by_asset = Counter(f.asset_id for f in result.findings)
     sev_count = Counter(f.severity for f in result.findings)
@@ -266,3 +268,173 @@ def _findings_count(result: ScanResult, endpoint: Asset) -> str:
     return ", ".join(
         f"{n} {s}" for s, n in sorted(sev.items(), key=lambda kv: Severity(kv[0]).rank)
     )
+
+
+# --- code scan report ---------------------------------------------------------------
+
+_RISKS = ["high", "medium", "low", "none"]
+_EVIDENCE_LINES_SHOWN = 10
+
+
+def code_summary(result: ScanResult, repo_id: str, include_tests: bool) -> dict:
+    """Counts for one repository: by quantum risk, by severity, by rule, top files.
+
+    Test-code findings are counted separately and left out of the main counts
+    unless ``include_tests`` is set.
+    """
+    repo = next(a for a in result.assets if a.id == repo_id)
+    mine = [f for f in result.findings if f.properties.get("repo") == repo.name]
+    counted = [f for f in mine if include_tests or not f.properties.get("test_code")]
+    files = Counter(f.properties.get("path") for f in counted)
+    return {
+        "repo": repo.name,
+        "commit": repo.properties.get("commit"),
+        "files_scanned": repo.properties.get("files_scanned"),
+        "scan_seconds": repo.properties.get("scan_seconds"),
+        "findings": len(counted),
+        "test_findings_excluded": 0 if include_tests else len(mine) - len(counted),
+        "by_quantum_risk": {r: sum(f.quantum_risk.value == r for f in counted) for r in _RISKS},
+        "by_severity": {s.value: sum(f.severity == s for f in counted) for s in Severity},
+        "by_rule": dict(Counter(f.rule_id for f in counted).most_common()),
+        "top_files": files.most_common(5),
+    }
+
+
+def render_code_markdown(result: ScanResult) -> str:
+    include_tests = bool(result.environment.get("include_tests"))
+    lines: list[str] = []
+    add = lines.append
+    add("# shorcheck code report")
+    add("")
+    add("Post-quantum cryptography inventory for source code and configuration.")
+    add("")
+    add(f"- Tool: shorcheck {result.version}")
+    add(f"- Scan window: {result.started_at} to {result.finished_at}")
+    add(f"- Sources: {', '.join(result.targets)}")
+    add(
+        "- Test code: "
+        + (
+            "included in the counts"
+            if include_tests
+            else "listed but not counted (use --include-tests)"
+        )
+    )
+    add("")
+    add("## Limitations")
+    add("")
+    for item in result.environment.get("limitations", []):
+        add(f"- {item}")
+    add("")
+    for src, err in result.environment.get("errors", {}).items():
+        add(f"**Could not scan** `{src}`: {err}")
+        add("")
+
+    for repo in (a for a in result.assets if a.type == AssetType.REPOSITORY):
+        s = code_summary(result, repo.id, include_tests)
+        add(f"## {repo.name}")
+        add("")
+        props = repo.properties
+        add(
+            f"- Source: {props.get('source')}"
+            + (f" @ `{props['commit']}`" if props.get("commit") else "")
+        )
+        add(f"- Owner: {repo.owner.name} [{repo.owner.kind.value}]")
+        langs = ", ".join(f"{k} {v}" for k, v in sorted(props.get("files_by_language", {}).items()))
+        add(
+            f"- Files scanned: {props.get('files_scanned')} ({langs}) in {props.get('scan_seconds')} s"
+        )
+        skipped = props.get("skipped", {})
+        add("- Skipped: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in skipped.items()))
+        if props.get("parse_error_count"):
+            add(f"- Python files that did not parse (skipped): {props['parse_error_count']}")
+        add("")
+        add(
+            "| Quantum risk | "
+            + " | ".join(_RISKS)
+            + " | | Severity | "
+            + " | ".join(x.value for x in Severity)
+            + " |"
+        )
+        add("|---|" + "---|" * len(_RISKS) + "---|---|" + "---|" * len(Severity))
+        add(
+            f"| findings ({s['findings']}) | "
+            + " | ".join(str(s["by_quantum_risk"][r]) for r in _RISKS)
+            + " | | | "
+            + " | ".join(str(s["by_severity"][x.value]) for x in Severity)
+            + " |"
+        )
+        add("")
+        if s["test_findings_excluded"]:
+            add(f"{s['test_findings_excluded']} more findings in test code are not counted.")
+            add("")
+        if s["top_files"]:
+            add("Top files: " + ", ".join(f"`{p}` ({n})" for p, n in s["top_files"]))
+            add("")
+
+        mine = [f for f in result.findings if f.properties.get("repo") == repo.name]
+        main = [f for f in mine if include_tests or not f.properties.get("test_code")]
+        tests = [f for f in mine if f not in main]
+        _code_findings_table(add, main, "### Findings")
+        if tests:
+            _code_findings_table(add, tests, "### Findings in test code (not counted)")
+
+        if main:
+            add("### Evidence")
+            add("")
+            for i, f in enumerate(main, 1):
+                kind = f.properties.get("code_kind")
+                add(f"#### {i}. {f.rule_id}: {f.title}")
+                add("")
+                add(
+                    f"`{f.properties.get('path')}` ({kind}); severity {f.severity.value}, "
+                    f"quantum risk {f.quantum_risk.value}; owner {f.owner.name}"
+                )
+                add("")
+                add(f.description + f" **Recommendation:** {f.recommendation}")
+                add("")
+                for ev in f.evidence[:_EVIDENCE_LINES_SHOWN]:
+                    r = ev.result
+                    note = f" ({r['note']})" if r.get("note") else ""
+                    add(f"- line {r['line']}, `{ev.method}`{note}: `{_snippet(r['snippet'])}`")
+                more = len(f.evidence) - _EVIDENCE_LINES_SHOWN
+                if more > 0:
+                    add(f"- ... {more} more lines (see the JSON output)")
+                add(f"- Reproduce: `{f.evidence[0].command}`")
+                add("")
+    return "\n".join(lines) + "\n"
+
+
+def _snippet(text: str) -> str:
+    return _cell(text).replace("`", "'")
+
+
+def _code_findings_table(add, findings, heading: str) -> None:
+    add(heading)
+    add("")
+    if not findings:
+        add("No findings.")
+        add("")
+        return
+    add("| # | Severity | Quantum risk | Rule | File | Lines | Kind | Finding |")
+    add("|---|---|---|---|---|---|---|---|")
+    for i, f in enumerate(findings, 1):
+        ln = f.properties.get("lines", [])
+        shown = ", ".join(map(str, ln[:5])) + (f" (+{len(ln) - 5})" if len(ln) > 5 else "")
+        add(
+            "| "
+            + " | ".join(
+                _cell(x)
+                for x in [
+                    i,
+                    f.severity.value,
+                    f.quantum_risk.value,
+                    f.rule_id,
+                    f.properties.get("path"),
+                    shown,
+                    f.properties.get("code_kind"),
+                    f.title,
+                ]
+            )
+            + " |"
+        )
+    add("")

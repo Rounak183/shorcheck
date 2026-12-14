@@ -1,0 +1,3 @@
+* @org/platform
+/app/ @org/crypto-team
+*.go @org/go-team

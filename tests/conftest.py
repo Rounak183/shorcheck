@@ -4,6 +4,10 @@ import pytest
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
+# tests/fixtures/code holds synthetic repositories for the code scanner; their
+# test_*.py files are sample input, not tests to run.
+collect_ignore_glob = ["fixtures/*"]
+
 
 def pytest_addoption(parser):
     parser.addoption(

@@ -1,0 +1,6 @@
+database:
+  url: "postgresql://svc:S3cretPassw0rd@db.example.internal:5432/orders?sslmode=prefer"
+  sslmode: disable
+replica:
+  url: "postgresql://svc@replica.example.internal/orders?sslmode=verify-full"
+note: "set sslmode=disable only for local dev"

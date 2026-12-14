@@ -38,6 +38,8 @@ class AssetType(str, Enum):
     KEY = "key"  # a key held somewhere (KMS key, SSH host key, ...)
     CERTIFICATE = "certificate"
     DNS_ZONE = "dns-zone"
+    REPOSITORY = "repository"  # a source code repository (local folder or git URL)
+    SOURCE_FILE = "source-file"  # one file inside a repository
 
 
 class Purpose(str, Enum):
@@ -47,6 +49,7 @@ class Purpose(str, Enum):
     SYMMETRIC = "symmetric"
     HASH = "hash"
     PROTOCOL = "protocol"
+    KEY_MATERIAL = "key-material"  # a private key stored somewhere it should not be
 
 
 class QuantumRisk(str, Enum):
@@ -145,6 +148,8 @@ class Finding:
     description: str
     recommendation: str
     evidence: list[Evidence]
+    # Extra context, e.g. for code findings: repo, path, lines, code_kind ("test", ...).
+    properties: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.evidence:
