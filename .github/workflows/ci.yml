@@ -15,3 +15,23 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+
+  # Runs the GitHub Action from this checkout against the test fixtures (no upload).
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: shorcheck
+        uses: ./
+        with:
+          package: .
+          path: tests/fixtures/code/sample_repo
+          fail-on: high
+          upload: "false"
+        continue-on-error: true
+      - name: Check the action found the fixture's high findings
+        env:
+          CODE: ${{ steps.shorcheck.outputs.exit-code }}
+        run: |
+          test "$CODE" = "1"
+          python -c "import json; r=json.load(open('shorcheck.sarif'))['runs'][0]['results']; assert r, 'no results'; print(len(r), 'results')"

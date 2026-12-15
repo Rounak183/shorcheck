@@ -58,6 +58,7 @@ shorcheck scan example.org --no-dns --timeout 10
 shorcheck code ./my-service --owner payments
 shorcheck code https://github.com/org/repo ./other-repo --format json --out code.json
 shorcheck code ./my-service --include-tests
+shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 ```
 
 | Option | Meaning |
@@ -71,8 +72,45 @@ shorcheck code ./my-service --include-tests
 
 `shorcheck code PATH|GIT_URL ...` takes local folders and public `https://` git
 URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
-afterwards). It accepts `--owner`, `--format`, `--out`, and `--include-tests`
-(count findings in test code in the summary; they are always listed).
+afterwards). It accepts `--owner`, `--format md|json|sarif`, `--out`,
+`--include-tests` (count findings in test code in the summary; they are always
+listed) and `--fail-on critical|high|medium|low` (exit with status 1 if a
+finding of that severity or worse is found, for CI gates).
+
+## Use in GitHub Actions
+
+The repository is also a GitHub Action. It scans the checked-out code, adds a
+Markdown summary to the workflow run, and uploads SARIF to GitHub code scanning,
+so findings appear in the Security tab and as annotations on pull requests.
+
+```yaml
+# .github/workflows/shorcheck.yml
+name: shorcheck
+on: [push, pull_request]
+jobs:
+  crypto:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # to upload SARIF
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Rounak183/shorcheck@v0.3.0
+        with:
+          fail-on: high          # optional: fail the job on high or critical findings
+```
+
+Inputs: `path` (default `.`), `include-tests`, `fail-on`, `owner`, `upload`
+(`false` to skip the code-scanning upload, e.g. on private repositories without
+GitHub Advanced Security), `sarif-file` (default `shorcheck.sarif`), `package`
+(pip requirement; defaults to the action's own version) and `python-version`.
+
+In SARIF every matching line is one result. Post-quantum "good news" findings and
+test code (unless `include-tests`) are left out, and no source line is copied into
+the file. GitHub takes an alert's severity from its rule, so a finding that
+shorcheck downgraded (for example MD5 used as a cache key) shows the rule's
+severity in the Security tab; the SARIF `level` and the `severity` property carry
+the downgraded value.
 
 ## Use from Python
 
@@ -185,7 +223,8 @@ The Markdown report has a summary table per endpoint, the findings (severity,
 quantum risk, owner, recommendation) and an evidence section per asset with the
 raw result and a reproduce command. The JSON output is the serialised data model
 (`Asset → CryptoUse → Evidence`, `Owner`, `Finding`); it is the basis for the
-CycloneDX CBOM planned in M3.
+CycloneDX CBOM planned in M3. Code scans can also be written as SARIF 2.1.0
+(`--format sarif`) for GitHub code scanning and other SARIF viewers.
 
 ## Development
 

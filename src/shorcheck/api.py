@@ -10,6 +10,7 @@ internal modules, which may change between releases.
     print(summarize(result))                  # counts by severity and quantum risk
     open("crypto.md", "w").write(render_markdown(result))
     open("crypto.json", "w").write(result.to_json())
+    open("crypto.sarif", "w").write(render_sarif(result))   # code scans only
 
 All scans are read-only: code scans never execute or install the scanned code,
 endpoint scans only send a hello and read the answer.
@@ -23,6 +24,7 @@ from .codescan import scan_code as _scan_code
 from .model import Asset, Finding, QuantumRisk, ScanResult, Severity
 from .report import render_code_markdown
 from .report import render_markdown as _render_endpoint_markdown
+from .sarif import render_sarif
 from .scanner import parse_target
 from .scanner import scan as _scan
 
@@ -33,6 +35,7 @@ __all__ = [
     "ScanResult",
     "Severity",
     "render_markdown",
+    "render_sarif",
     "scan_code",
     "scan_endpoints",
     "summarize",

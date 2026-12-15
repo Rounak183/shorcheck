@@ -46,6 +46,7 @@ from .source import (
     commit_sha,
     is_git_url,
     load_codeowners,
+    path_in_repo,
     repo_name,
     walk,
 )
@@ -120,7 +121,13 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
             type=AssetType.REPOSITORY,
             name=name,
             owner=repo_owner,
-            properties={"source": source, "commit": sha, "git_url": is_git_url(source)},
+            properties={
+                "source": source,
+                "commit": sha,
+                "git_url": is_git_url(source),
+                # Where this folder sits inside its git repository, for SARIF paths.
+                "path_in_repo": "" if is_git_url(source) else path_in_repo(root),
+            },
         )
         files: list[Asset] = []
         findings: list[Finding] = []

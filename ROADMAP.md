@@ -49,8 +49,10 @@ setting and the owner that controls it (provider vs. team).
 
 - CycloneDX 1.6 CBOM (cryptographic assets, `cryptoProperties`, dependencies
   between endpoint, certificate and key).
-- SARIF output for code-scanning UIs.
-- A ready-made CI job (GitHub Actions / GitLab CI).
+- SARIF output for code-scanning UIs. **Done in 0.3.0** (`shorcheck code
+  --format sarif`, plus `--fail-on` for CI gates).
+- A ready-made CI job. **GitHub Action done in 0.3.0** (`uses:
+  Rounak183/shorcheck@v0.3.0`); GitLab CI template still to do.
 - Source code, deep scan: wrap an existing code scanner (e.g. CBOMkit /
   sonar-cryptography, with data-flow analysis) and merge its CBOM into ours. The
   M1.5 pattern scanner stays as the fast, dependency-free first pass.

@@ -231,6 +231,14 @@ def commit_sha(root: Path) -> str | None:
         return None
 
 
+def path_in_repo(root: Path) -> str:
+    """Path of ``root`` inside its git repository (``"services/api/"``), or ``""``."""
+    try:
+        return _git("rev-parse", "--show-prefix", cwd=root, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 @contextlib.contextmanager
 def checkout(source: str) -> Iterator[Path]:
     """Yield a local folder for ``source``; clone (and later delete) git URLs."""

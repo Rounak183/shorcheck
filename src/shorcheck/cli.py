@@ -2,6 +2,7 @@
 
 shorcheck scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --out report.md
 shorcheck code ./my-service https://github.com/org/repo --owner payments --format json
+shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 """
 
 from __future__ import annotations
@@ -11,7 +12,9 @@ import sys
 
 from . import __version__
 from .codescan import scan_code
+from .model import Severity
 from .report import render_code_markdown, render_json, render_markdown
+from .sarif import render_sarif
 from .scanner import parse_target, scan
 
 
@@ -49,12 +52,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     c.add_argument("sources", nargs="+", metavar="PATH|GIT_URL", help="folders or https git URLs")
     c.add_argument("--owner", help="team that owns this code (otherwise CODEOWNERS is used)")
-    c.add_argument("--format", choices=["md", "json"], default="md", help="report format")
+    c.add_argument(
+        "--format",
+        choices=["md", "json", "sarif"],
+        default="md",
+        help="report format (sarif: SARIF 2.1.0 for GitHub code scanning)",
+    )
     c.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     c.add_argument(
         "--include-tests",
         action="store_true",
         help="count findings in test code in the summary (they are always listed)",
+    )
+    c.add_argument(
+        "--fail-on",
+        choices=[s.value for s in Severity if s != Severity.INFO],
+        metavar="SEVERITY",
+        help="exit with status 1 if a finding of this severity or worse is found "
+        "(critical, high, medium, low; test code counts only with --include-tests)",
     )
     return parser
 
@@ -91,7 +106,12 @@ def main(argv: list[str] | None = None) -> int:
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
     elif args.command == "code":
         result = scan_code(args.sources, owner=args.owner, include_tests=args.include_tests)
-        text = render_json(result) if args.format == "json" else render_code_markdown(result)
+        if args.format == "json":
+            text = render_json(result)
+        elif args.format == "sarif":
+            text = render_sarif(result)
+        else:
+            text = render_code_markdown(result)
         _write(text, args.out, f"{len(result.findings)} findings in {len(args.sources)} source(s)")
         if result.environment.get("errors") and len(result.environment["errors"]) == len(
             args.sources
@@ -99,6 +119,20 @@ def main(argv: list[str] | None = None) -> int:
             for src, err in result.environment["errors"].items():
                 print(f"could not scan {src}: {err}", file=sys.stderr)
             return 2
+        if args.fail_on:
+            limit = Severity(args.fail_on).rank
+            failing = [
+                f
+                for f in result.findings
+                if f.severity.rank <= limit
+                and (args.include_tests or not f.properties.get("test_code"))
+            ]
+            if failing:
+                print(
+                    f"shorcheck: {len(failing)} finding(s) at severity {args.fail_on} or worse",
+                    file=sys.stderr,
+                )
+                return 1
     return 0
 
 
