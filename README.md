@@ -66,6 +66,7 @@ shorcheck code https://github.com/org/repo ./other-repo --format json --out code
 shorcheck code ./my-service --include-tests
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 shorcheck code . --format cbom --out cbom.json
+shorcheck code . --format html --out crypto.html   # one page with charts, open it in a browser
 shorcheck scan example.com --ssh example.com --format cbom --out endpoints.cdx.json
 ```
 
@@ -73,7 +74,7 @@ shorcheck scan example.com --ssh example.com --format cbom --out endpoints.cdx.j
 |---|---|
 | `HOST[:PORT] ...` | TLS endpoints (default port from `--port`, 443) |
 | `--ssh HOST[:PORT]` | SSH endpoint, repeatable (default port 22) |
-| `--format md\|json\|cbom` | Markdown report for people, JSON (the data model) for machines, CycloneDX 1.6 CBOM for other tools |
+| `--format md\|html\|json\|cbom` | Markdown report for people, a self-contained HTML page with charts, JSON (the data model) for machines, CycloneDX 1.6 CBOM for other tools |
 | `--out FILE` | write to a file instead of stdout |
 | `--owner TEAM` | record the owning team on every item |
 | `--no-dns` | skip DNSSEC |
@@ -82,7 +83,7 @@ shorcheck scan example.com --ssh example.com --format cbom --out endpoints.cdx.j
 
 `shorcheck code PATH|GIT_URL ...` takes local folders and public `https://` git
 URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
-afterwards). It accepts `--owner`, `--format md|json|sarif|cbom`, `--out`,
+afterwards). It accepts `--owner`, `--format md|html|json|sarif|cbom`, `--out`,
 `--include-tests` (count findings in test code in the summary; they are always
 listed) and `--fail-on critical|high|medium|low` (exit with status 1 if a
 finding of that severity or worse is found, for CI gates). `shorcheck scan`,
@@ -354,6 +355,17 @@ raw result and a reproduce command. The JSON output is the serialised data model
 (`Asset → CryptoUse → Evidence`, `Owner`, `Finding`); it is the
 source of the other formats. Code scans can also be written as SARIF 2.1.0
 (`--format sarif`) for GitHub code scanning and other SARIF viewers.
+
+### HTML report
+
+`--format html` (every command) writes one self-contained page: headline numbers,
+findings by quantum risk and by severity, top algorithms or issues, an
+endpoint or TLS-policy matrix, and a findings list with severity and quantum-risk
+filters, search and expandable evidence (redacted snippet and reproduce command).
+With `--baseline` it leads with new, worse and fixed counts and can filter to new
+findings only. The page makes no network requests (styles, script and data are
+inline, behind a strict Content-Security-Policy), so it opens from disk and can be
+attached to a ticket. It carries the same redacted metadata as the Markdown report.
 
 ### CBOM (CycloneDX 1.6)
 

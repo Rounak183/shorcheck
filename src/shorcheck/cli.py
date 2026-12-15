@@ -4,6 +4,7 @@ shorcheck scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --
 shorcheck code ./my-service https://github.com/org/repo --owner payments --format json
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 shorcheck code . --format cbom --out cbom.json
+shorcheck code . --format html --out report.html     # charts + filters, opens in a browser
 shorcheck gcp --project my-project --format md --out gcp.md
 shorcheck aws --profile my-profile --region eu-west-1 --out aws.md
 shorcheck code . --format json --out baseline.json        # once
@@ -19,6 +20,7 @@ from . import __version__
 from .baseline import BaselineError, compare, is_changed, load_baseline
 from .cbom import render_cbom
 from .codescan import scan_code
+from .htmlreport import render_html
 from .model import Severity
 from .report import render_json, render_markdown
 from .sarif import render_sarif
@@ -46,9 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument(
         "--format",
-        choices=["md", "json", "cbom"],
+        choices=["md", "html", "json", "cbom"],
         default="md",
-        help="report format (cbom: CycloneDX 1.6 cryptography bill of materials)",
+        help="report format (html: one self-contained page with charts; "
+        "cbom: CycloneDX 1.6 cryptography bill of materials)",
     )
     s.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     s.add_argument("--owner", help="team that owns these endpoints (recorded on every item)")
@@ -78,9 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--owner", help="team that owns this code (otherwise CODEOWNERS is used)")
     c.add_argument(
         "--format",
-        choices=["md", "json", "sarif", "cbom"],
+        choices=["md", "html", "json", "sarif", "cbom"],
         default="md",
-        help="report format (sarif: SARIF 2.1.0 for GitHub code scanning; "
+        help="report format (html: one self-contained page with charts; "
+        "sarif: SARIF 2.1.0 for GitHub code scanning; "
         "cbom: CycloneDX 1.6 cryptography bill of materials)",
     )
     c.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
@@ -132,7 +136,9 @@ def build_parser() -> argparse.ArgumentParser:
         ],
         help="run only this collector (repeatable)",
     )
-    g.add_argument("--format", choices=["md", "json", "cbom"], default="md", help="report format")
+    g.add_argument(
+        "--format", choices=["md", "html", "json", "cbom"], default="md", help="report format"
+    )
     g.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     g.add_argument(
         "--baseline",
@@ -180,7 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
         ],
         help="run only this collector (repeatable)",
     )
-    a.add_argument("--format", choices=["md", "json", "cbom"], default="md", help="report format")
+    a.add_argument(
+        "--format", choices=["md", "html", "json", "cbom"], default="md", help="report format"
+    )
     a.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     a.add_argument(
         "--baseline",
@@ -227,12 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.baseline and not _apply_baseline(result, args.baseline):
             return 2
-        if args.format == "json":
-            text = render_json(result)
-        elif args.format == "cbom":
-            text = render_cbom(result)
-        else:
-            text = render_markdown(result)
+        text = _render(result, args.format)
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
         if args.fail_on and _failing(result.findings, args.fail_on, include_tests=True):
             return 1
@@ -249,12 +252,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.baseline and not _apply_baseline(result, args.baseline):
             return 2
-        if args.format == "json":
-            text = render_json(result)
-        elif args.format == "cbom":
-            text = render_cbom(result)
-        else:
-            text = render_markdown(result)
+        text = _render(result, args.format)
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
         if result.environment.get("errors"):
             for proj, err in result.environment["errors"].items():
@@ -266,14 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         result = scan_code(args.sources, owner=args.owner, include_tests=args.include_tests)
         if args.baseline and not _apply_baseline(result, args.baseline):
             return 2
-        if args.format == "json":
-            text = render_json(result)
-        elif args.format == "sarif":
-            text = render_sarif(result)
-        elif args.format == "cbom":
-            text = render_cbom(result)
-        else:
-            text = render_markdown(result)
+        text = _render(result, args.format)
         _write(text, args.out, f"{len(result.findings)} findings in {len(args.sources)} source(s)")
         if result.environment.get("errors") and len(result.environment["errors"]) == len(
             args.sources
@@ -284,6 +275,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.fail_on and _failing(result.findings, args.fail_on, args.include_tests):
             return 1
     return 0
+
+
+def _render(result, fmt: str) -> str:
+    if fmt == "json":
+        return render_json(result)
+    if fmt == "sarif":
+        return render_sarif(result)
+    if fmt == "cbom":
+        return render_cbom(result)
+    if fmt == "html":
+        return render_html(result)
+    return render_markdown(result)
 
 
 def _apply_baseline(result, path: str) -> bool:

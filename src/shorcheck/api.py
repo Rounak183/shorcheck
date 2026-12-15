@@ -12,6 +12,7 @@ internal modules, which may change between releases.
     open("crypto.json", "w").write(result.to_json())
     open("crypto.sarif", "w").write(render_sarif(result))   # code scans only
     open("crypto.cdx.json", "w").write(render_cbom(result))  # CycloneDX 1.6 CBOM
+    open("crypto.html", "w").write(render_html(result))      # one page with charts
 
     compare(result, load_baseline("baseline.json"))  # diff mode: marks new findings
     new = [f for f in result.findings if is_changed(f)]
@@ -27,6 +28,7 @@ from collections import Counter
 from .baseline import BaselineError, compare, is_changed, load_baseline
 from .cbom import build_cbom, render_cbom
 from .codescan import scan_code as _scan_code
+from .htmlreport import render_html
 from .model import Asset, Finding, QuantumRisk, ScanResult, Severity
 from .report import render_code_markdown
 from .report import render_markdown as _render_endpoint_markdown
@@ -46,6 +48,7 @@ __all__ = [
     "is_changed",
     "load_baseline",
     "render_cbom",
+    "render_html",
     "render_markdown",
     "render_sarif",
     "scan_aws",
