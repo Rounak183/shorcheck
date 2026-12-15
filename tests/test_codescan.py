@@ -78,8 +78,22 @@ def test_python_hash_context():
     hits = {h.line: h for h in detect_python(read("app/hashes.py"))}
     assert hits[5].rule_id == HASH and not hits[5].non_security
     assert hits[9].non_security and "cache" in hits[9].note
-    assert hits[13].non_security and "usedforsecurity=False" in hits[13].note
+    # explicit usedforsecurity=False: inventory only, never a finding
+    assert hits[13].rule_id is None and hits[13].non_security
+    assert "usedforsecurity=False" in hits[13].note
     assert 17 not in hits  # sha256 via hashlib.new
+
+
+def test_usedforsecurity_false_is_not_a_finding(tmp_path):
+    (tmp_path / "digest.py").write_text(
+        "import hashlib\n"
+        "def fingerprint(data):\n"
+        "    return hashlib.sha1(data, usedforsecurity=False).hexdigest()\n"
+    )
+    result = scan_code([str(tmp_path)])
+    assert result.findings == []
+    uses = [u for a in result.assets for u in a.crypto_uses]
+    assert any("SHA" in u.algorithm.upper() for u in uses)
 
 
 def test_python_only_resolved_names():

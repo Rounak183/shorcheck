@@ -82,8 +82,8 @@ Other tools (CI jobs, agent pipelines) can call shorcheck directly. Import from
 ```python
 from shorcheck.api import scan_code, scan_endpoints, summarize, render_markdown
 
-result = scan_code(["."])               # local folders or public https git URLs
-print(summarize(result))                # counts by severity, quantum risk and rule
+result = scan_code(["."])  # local folders or public https git URLs
+print(summarize(result))  # counts by severity, quantum risk and rule
 open("crypto.md", "w").write(render_markdown(result))
 open("crypto.json", "w").write(result.to_json())
 

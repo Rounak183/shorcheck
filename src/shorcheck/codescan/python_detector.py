@@ -312,8 +312,17 @@ class _Visitor(ast.NodeVisitor):
         for kw in node.keywords:
             if kw.arg == "usedforsecurity" and isinstance(kw.value, ast.Constant):
                 if kw.value.value is False:
+                    # The developer declared it non-security, as our own HASH
+                    # recommendation asks: list it in the inventory, no finding.
                     self._hit(
-                        node, HASH, algo, detector, "usedforsecurity=False", non_security=True
+                        node,
+                        None,
+                        algo,
+                        detector,
+                        "usedforsecurity=False (declared non-security use)",
+                        non_security=True,
+                        purpose=Purpose.HASH,
+                        quantum_risk=QuantumRisk.LOW,
                     )
                     return
         # the line, two lines either side, and the enclosing function names
