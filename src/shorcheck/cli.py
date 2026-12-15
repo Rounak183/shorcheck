@@ -3,6 +3,7 @@
 shorcheck scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --out report.md
 shorcheck code ./my-service https://github.com/org/repo --owner payments --format json
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
+shorcheck code . --format cbom --out cbom.json
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import argparse
 import sys
 
 from . import __version__
+from .cbom import render_cbom
 from .codescan import scan_code
 from .model import Severity
 from .report import render_code_markdown, render_json, render_markdown
@@ -37,7 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="HOST[:PORT]",
         help="SSH endpoint to probe (repeatable; default port 22)",
     )
-    s.add_argument("--format", choices=["md", "json"], default="md", help="report format")
+    s.add_argument(
+        "--format",
+        choices=["md", "json", "cbom"],
+        default="md",
+        help="report format (cbom: CycloneDX 1.6 cryptography bill of materials)",
+    )
     s.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     s.add_argument("--owner", help="team that owns these endpoints (recorded on every item)")
     s.add_argument("--no-dns", action="store_true", help="skip the DNSSEC check")
@@ -54,9 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--owner", help="team that owns this code (otherwise CODEOWNERS is used)")
     c.add_argument(
         "--format",
-        choices=["md", "json", "sarif"],
+        choices=["md", "json", "sarif", "cbom"],
         default="md",
-        help="report format (sarif: SARIF 2.1.0 for GitHub code scanning)",
+        help="report format (sarif: SARIF 2.1.0 for GitHub code scanning; "
+        "cbom: CycloneDX 1.6 cryptography bill of materials)",
     )
     c.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     c.add_argument(
@@ -102,7 +110,12 @@ def main(argv: list[str] | None = None) -> int:
             owner=args.owner,
             timeout=args.timeout,
         )
-        text = render_json(result) if args.format == "json" else render_markdown(result)
+        if args.format == "json":
+            text = render_json(result)
+        elif args.format == "cbom":
+            text = render_cbom(result)
+        else:
+            text = render_markdown(result)
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
     elif args.command == "code":
         result = scan_code(args.sources, owner=args.owner, include_tests=args.include_tests)
@@ -110,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
             text = render_json(result)
         elif args.format == "sarif":
             text = render_sarif(result)
+        elif args.format == "cbom":
+            text = render_cbom(result)
         else:
             text = render_code_markdown(result)
         _write(text, args.out, f"{len(result.findings)} findings in {len(args.sources)} source(s)")

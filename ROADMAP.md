@@ -48,7 +48,8 @@ setting and the owner that controls it (provider vs. team).
 ## M3: standard outputs and code
 
 - CycloneDX 1.6 CBOM (cryptographic assets, `cryptoProperties`, dependencies
-  between endpoint, certificate and key).
+  between endpoint, certificate and key). **Done in 0.4.0** (`--format cbom` for
+  `code` and `scan`; `cbom-file` in the GitHub Action).
 - SARIF output for code-scanning UIs. **Done in 0.3.0** (`shorcheck code
   --format sarif`, plus `--fail-on` for CI gates).
 - A ready-made CI job. **GitHub Action done in 0.3.0** (`uses:

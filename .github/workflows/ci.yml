@@ -28,6 +28,7 @@ jobs:
           path: tests/fixtures/code/sample_repo
           fail-on: high
           upload: "false"
+          cbom-file: cbom.json
         continue-on-error: true
       - name: Check the action found the fixture's high findings
         env:
@@ -35,3 +36,4 @@ jobs:
         run: |
           test "$CODE" = "1"
           python -c "import json; r=json.load(open('shorcheck.sarif'))['runs'][0]['results']; assert r, 'no results'; print(len(r), 'results')"
+          python -c "import json; b=json.load(open('cbom.json')); assert b['specVersion'] == '1.6' and b['components']; print(len(b['components']), 'CBOM components')"

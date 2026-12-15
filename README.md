@@ -59,20 +59,22 @@ shorcheck code ./my-service --owner payments
 shorcheck code https://github.com/org/repo ./other-repo --format json --out code.json
 shorcheck code ./my-service --include-tests
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
+shorcheck code . --format cbom --out cbom.json
+shorcheck scan example.com --ssh example.com --format cbom --out endpoints.cdx.json
 ```
 
 | Option | Meaning |
 |---|---|
 | `HOST[:PORT] ...` | TLS endpoints (default port from `--port`, 443) |
 | `--ssh HOST[:PORT]` | SSH endpoint, repeatable (default port 22) |
-| `--format md\|json` | Markdown report for people, JSON (the data model) for machines |
+| `--format md\|json\|cbom` | Markdown report for people, JSON (the data model) for machines, CycloneDX 1.6 CBOM for other tools |
 | `--out FILE` | write to a file instead of stdout |
 | `--owner TEAM` | record the owning team on every item |
 | `--no-dns` | skip DNSSEC |
 
 `shorcheck code PATH|GIT_URL ...` takes local folders and public `https://` git
 URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
-afterwards). It accepts `--owner`, `--format md|json|sarif`, `--out`,
+afterwards). It accepts `--owner`, `--format md|json|sarif|cbom`, `--out`,
 `--include-tests` (count findings in test code in the summary; they are always
 listed) and `--fail-on critical|high|medium|low` (exit with status 1 if a
 finding of that severity or worse is found, for CI gates).
@@ -95,7 +97,7 @@ jobs:
       security-events: write   # to upload SARIF
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.3.0
+      - uses: Rounak183/shorcheck@v0.4.0
         with:
           fail-on: high          # optional: fail the job on high or critical findings
 ```
@@ -103,7 +105,8 @@ jobs:
 Inputs: `path` (default `.`), `include-tests`, `fail-on`, `owner`, `upload`
 (`false` to skip the code-scanning upload, e.g. on private repositories without
 GitHub Advanced Security), `sarif-file` (default `shorcheck.sarif`), `package`
-(pip requirement; defaults to the action's own version) and `python-version`.
+(pip requirement; defaults to the action's own version), `cbom-file` (also write
+a CycloneDX CBOM, e.g. to keep as a build artifact) and `python-version`.
 
 In SARIF every matching line is one result. Post-quantum "good news" findings and
 test code (unless `include-tests`) are left out, and no source line is copied into
@@ -222,9 +225,33 @@ Code rules (`shorcheck code`), one finding per rule and file:
 The Markdown report has a summary table per endpoint, the findings (severity,
 quantum risk, owner, recommendation) and an evidence section per asset with the
 raw result and a reproduce command. The JSON output is the serialised data model
-(`Asset → CryptoUse → Evidence`, `Owner`, `Finding`); it is the basis for the
-CycloneDX CBOM planned in M3. Code scans can also be written as SARIF 2.1.0
+(`Asset → CryptoUse → Evidence`, `Owner`, `Finding`); it is the
+source of the other formats. Code scans can also be written as SARIF 2.1.0
 (`--format sarif`) for GitHub code scanning and other SARIF viewers.
+
+### CBOM (CycloneDX 1.6)
+
+`--format cbom` (for both `code` and `scan`) writes a CycloneDX 1.6
+cryptography bill of materials, the format CBOM tools such as CBOMkit and
+Dependency-Track read:
+
+- every distinct algorithm is one `cryptographic-asset` component with its
+  primitive (`kem`, `signature`, `key-agree`, `pke`, `hash`, ...), parameter set,
+  curve, padding and NIST quantum security level where known; every place it was
+  seen is an `evidence.occurrences` entry (file and line, or `tls://host:port`);
+- TLS, SSH and DNSSEC endpoints are `protocol` components with version, cipher
+  suites and references to their algorithms; certificates are `certificate`
+  components linked to their signature algorithm and a `public-key` component;
+- TLS versions and TLS/SSH settings found in code and config (policies, group
+  lists) are `protocol` components; committed private keys are `private-key`
+  components with the path and key type only, never the key;
+- the scanned repository is the BOM's `metadata.component` (an `application`),
+  endpoints are `services`, and `dependencies` link them to the crypto they use;
+- shorcheck's own facts are `properties`: `shorcheck:quantum-risk` (worst seen),
+  `shorcheck:detected-as` (the detector's label) and `shorcheck:test-code-only`.
+
+Findings are not part of the CBOM (they are in the JSON and SARIF outputs), and
+test code is left out unless `--include-tests` is given.
 
 ## Development
 

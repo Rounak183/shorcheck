@@ -13,7 +13,7 @@ Design rules that the model enforces or makes easy:
 * we only record metadata (algorithms, sizes, names, dates), never secret values.
 
 The JSON output is ``dataclasses.asdict`` of :class:`ScanResult`; it is the
-starting point for the CycloneDX CBOM planned for M3.
+source for the CycloneDX CBOM (:mod:`shorcheck.cbom`) and SARIF outputs.
 """
 
 from __future__ import annotations

@@ -3,7 +3,7 @@
 # request annotations) plus a Markdown summary on the workflow run.
 #
 #   - uses: actions/checkout@v4
-#   - uses: Rounak183/shorcheck@v0.3.0
+#   - uses: Rounak183/shorcheck@v0.4.0
 #     with:
 #       fail-on: high
 #
@@ -34,6 +34,9 @@ inputs:
   sarif-file:
     description: Where to write the SARIF file.
     default: shorcheck.sarif
+  cbom-file:
+    description: Also write a CycloneDX 1.6 CBOM (cryptography bill of materials) to this path. Empty skips it.
+    default: ""
   package:
     description: pip requirement to install, e.g. "shorcheck==0.3.0". Defaults to the version of this action.
     default: ""
@@ -45,6 +48,9 @@ outputs:
   sarif-file:
     description: Path of the SARIF file.
     value: ${{ inputs.sarif-file }}
+  cbom-file:
+    description: Path of the CBOM file, if one was asked for.
+    value: ${{ inputs.cbom-file }}
   exit-code:
     description: 0 = nothing at the fail-on level, 1 = findings at that level, 2 = the scan failed.
     value: ${{ steps.scan.outputs.exit-code }}
@@ -78,12 +84,14 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         OWNER: ${{ inputs.owner }}
         SARIF_FILE: ${{ inputs.sarif-file }}
+        CBOM_FILE: ${{ inputs.cbom-file }}
       run: |
         args=("$SCAN_PATH")
         if [ "$INCLUDE_TESTS" = "true" ]; then args+=(--include-tests); fi
         if [ -n "$OWNER" ]; then args+=(--owner "$OWNER"); fi
         shorcheck code "${args[@]}" --format md --out "$RUNNER_TEMP/shorcheck.md" || true
         cat "$RUNNER_TEMP/shorcheck.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        if [ -n "$CBOM_FILE" ]; then shorcheck code "${args[@]}" --format cbom --out "$CBOM_FILE" || true; fi
         if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
         set +e
         shorcheck code "${args[@]}" --format sarif --out "$SARIF_FILE"

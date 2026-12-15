@@ -11,6 +11,7 @@ internal modules, which may change between releases.
     open("crypto.md", "w").write(render_markdown(result))
     open("crypto.json", "w").write(result.to_json())
     open("crypto.sarif", "w").write(render_sarif(result))   # code scans only
+    open("crypto.cdx.json", "w").write(render_cbom(result))  # CycloneDX 1.6 CBOM
 
 All scans are read-only: code scans never execute or install the scanned code,
 endpoint scans only send a hello and read the answer.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .cbom import build_cbom, render_cbom
 from .codescan import scan_code as _scan_code
 from .model import Asset, Finding, QuantumRisk, ScanResult, Severity
 from .report import render_code_markdown
@@ -34,6 +36,8 @@ __all__ = [
     "QuantumRisk",
     "ScanResult",
     "Severity",
+    "build_cbom",
+    "render_cbom",
     "render_markdown",
     "render_sarif",
     "scan_code",
