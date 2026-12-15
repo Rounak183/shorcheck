@@ -165,6 +165,10 @@ def render_gcp_markdown(result: ScanResult) -> str:
                     f"{k.properties.get('kms_purpose')}, {k.properties.get('protection_level')}, "
                     f"rotation {f'{int(rot)} days' if rot else 'none'}"
                 )
+                if k.properties.get("live_versions") == 0:
+                    details += "; all versions destroyed or scheduled for destruction (no findings)"
+                elif k.properties.get("live_versions") is not None:
+                    details += f"; {k.properties['live_versions']} live version(s)"
             else:
                 details = f"{k.properties.get('age_days')} days old" + (
                     ", disabled" if k.properties.get("disabled") else ""

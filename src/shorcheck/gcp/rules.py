@@ -159,6 +159,8 @@ def sql_plaintext(asset: Asset) -> list[Finding]:
 def kms_keys(asset: Asset) -> list[Finding]:
     if asset.type != AssetType.KEY or asset.properties.get("kind") != "cloud-kms":
         return []
+    if asset.properties.get("live_versions") == 0:
+        return []  # every version destroyed or scheduled for destruction: nothing to fix
     use = asset.crypto_uses[0]
     alg = asset.properties.get("kms_algorithm", "")
     purpose = asset.properties.get("kms_purpose", "")

@@ -797,7 +797,9 @@ class _Bom:
         if use.key_size:
             rcm["size"] = use.key_size
         state = a.properties.get("primary_state")
-        if state == "ENABLED" or (
+        if a.properties.get("live_versions") == 0:
+            rcm["state"] = "destroyed"
+        elif state == "ENABLED" or (
             a.properties.get("kind") == "service-account-key" and not a.properties.get("disabled")
         ):
             rcm["state"] = "active"

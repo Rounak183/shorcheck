@@ -212,6 +212,18 @@ RESPONSES: dict[str, dict] = {
             },
         ]
     },
+    f"https://cloudkms.googleapis.com/v1/projects/{P}/locations/global/keyRings/ring/cryptoKeys/data/cryptoKeyVersions": {
+        "cryptoKeyVersions": [{"state": "ENABLED"}, {"state": "DESTROYED"}]
+    },
+    f"https://cloudkms.googleapis.com/v1/projects/{P}/locations/global/keyRings/ring/cryptoKeys/wrap/cryptoKeyVersions": {
+        "cryptoKeyVersions": [{"state": "ENABLED"}, {"state": "DESTROYED"}]
+    },
+    f"https://cloudkms.googleapis.com/v1/projects/{P}/locations/global/keyRings/ring/cryptoKeys/sign/cryptoKeyVersions": {
+        "cryptoKeyVersions": [{"state": "ENABLED"}, {"state": "DESTROYED"}]
+    },
+    f"https://cloudkms.googleapis.com/v1/projects/{P}/locations/global/keyRings/ring/cryptoKeys/pq/cryptoKeyVersions": {
+        "cryptoKeyVersions": [{"state": "ENABLED"}, {"state": "DESTROYED"}]
+    },
     f"https://iam.googleapis.com/v1/projects/{P}/serviceAccounts": {
         "accounts": [
             {
@@ -411,6 +423,36 @@ def test_certificate_manager_falls_back_to_locations():
     client = FakeClient(responses, fail={f"{cm}/-/": ApiError(400, "error", "bad location")})
     res = scan_gcp([P], client=client, only=["certificate-manager"])
     assert any(a.name == "CN=api.demo.test" for a in res.assets)
+
+
+def test_destroyed_kms_keys_have_no_findings():
+    ring = f"https://cloudkms.googleapis.com/v1/projects/{P}/locations/global/keyRings/ring"
+    responses = dict(RESPONSES)
+    for k in ("data", "wrap", "sign", "pq"):
+        responses[f"{ring}/cryptoKeys/{k}/cryptoKeyVersions"] = {
+            "cryptoKeyVersions": [{"state": "DESTROY_SCHEDULED"}, {"state": "DESTROYED"}]
+        }
+    res = scan_gcp([P], client=FakeClient(responses), only=["cloud-kms"])
+    keys = [a for a in res.assets if a.type == AssetType.KEY]
+    assert len(keys) == 4 and all(k.properties["live_versions"] == 0 for k in keys)
+    assert res.findings == []
+    assert "no findings" in render_markdown(res)
+    states = {
+        c["cryptoProperties"]["relatedCryptoMaterialProperties"].get("state")
+        for c in build_cbom(res)["components"]
+        if c["cryptoProperties"]["assetType"] == "related-crypto-material"
+    }
+    assert states == {"destroyed"}
+
+
+def test_kms_versions_not_listable_keeps_findings():
+    ring = f"https://cloudkms.googleapis.com/v1/projects/{P}/locations/global/keyRings/ring"
+    err = ApiError(403, "permission-denied", "no cloudkms.cryptoKeyVersions.list")
+    client = FakeClient(fail={f"{ring}/cryptoKeys/wrap/cryptoKeyVersions": err})
+    res = scan_gcp([P], client=client, only=["cloud-kms"])
+    wrap = next(a for a in res.assets if a.name.endswith("/wrap"))
+    assert wrap.properties["live_versions"] is None
+    assert any(f.rule_id == "PQC-GCP-KMS-001" for f in res.findings)
 
 
 def test_only_runs_selected_collectors():

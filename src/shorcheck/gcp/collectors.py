@@ -45,6 +45,7 @@ PERMISSIONS = [
     "cloudkms.locations.list",
     "cloudkms.keyRings.list",
     "cloudkms.cryptoKeys.list",
+    "cloudkms.cryptoKeyVersions.list",
     "iam.serviceAccounts.list",
     "iam.serviceAccountKeys.list",
 ]
@@ -588,6 +589,22 @@ def _duration_days(text: str | None) -> float | None:
         return None
 
 
+# Versions that still hold usable (or re-enableable) key material.
+LIVE_STATES = ("ENABLED", "DISABLED", "PENDING_GENERATION", "PENDING_IMPORT")
+
+
+def _version_states(c: GcpClient, key_name: str) -> dict[str, int] | None:
+    """Count a key's versions by state; None if they cannot be listed."""
+    try:
+        versions = c.list_all(f"{KMS}/{key_name}/cryptoKeyVersions", "cryptoKeyVersions")
+    except ApiError:
+        return None
+    out: dict[str, int] = {}
+    for v in versions:
+        out[v.get("state", "UNKNOWN")] = out.get(v.get("state", "UNKNOWN"), 0) + 1
+    return out
+
+
 def collect_kms(ctx: Context) -> int:
     c, p = ctx.client, ctx.project
     n = 0
@@ -603,55 +620,68 @@ def collect_kms(ctx: Context) -> int:
                 lids,
             )
         )
-    for rings in ring_lists:
-        for ring in rings:
-            for key in c.list_all(f"{KMS}/{ring['name']}/cryptoKeys", "cryptoKeys"):
-                tmpl = key.get("versionTemplate") or {}
-                alg = tmpl.get("algorithm") or (key.get("primary") or {}).get("algorithm", "?")
-                label, purpose, size, risk = kms_algorithm(alg)
-                short = key["name"].split("/locations/", 1)[-1]
-                ev = ctx.evidence(
-                    "gcp:cloudkms.cryptoKeys.list",
-                    key["name"],
-                    {
-                        "status": "ok",
-                        "purpose": key.get("purpose"),
-                        "algorithm": alg,
-                        "protectionLevel": tmpl.get("protectionLevel"),
-                        "rotationPeriod": key.get("rotationPeriod"),
-                        "primaryState": (key.get("primary") or {}).get("state"),
-                    },
-                    f"gcloud kms keys describe {key['name']} --format=json",
-                )
-                asset = Asset(
-                    id=ctx.pid("kms", short),
-                    type=AssetType.KEY,
-                    name=f"KMS key {short}",
-                    owner=ctx.owner,
+    keys = [
+        key
+        for rings in ring_lists
+        for ring in rings
+        for key in c.list_all(f"{KMS}/{ring['name']}/cryptoKeys", "cryptoKeys")
+    ]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        states = list(pool.map(lambda k: _version_states(c, k["name"]), keys))
+    for key, vstates in zip(keys, states, strict=True):
+        live = None if vstates is None else sum(vstates.get(s, 0) for s in LIVE_STATES)
+        tmpl = key.get("versionTemplate") or {}
+        alg = tmpl.get("algorithm") or (key.get("primary") or {}).get("algorithm", "?")
+        label, purpose, size, risk = kms_algorithm(alg)
+        short = key["name"].split("/locations/", 1)[-1]
+        ev = ctx.evidence(
+            "gcp:cloudkms.cryptoKeys.list",
+            key["name"],
+            {
+                "status": "ok",
+                "purpose": key.get("purpose"),
+                "algorithm": alg,
+                "protectionLevel": tmpl.get("protectionLevel"),
+                "rotationPeriod": key.get("rotationPeriod"),
+                "primaryState": (key.get("primary") or {}).get("state"),
+                "versionStates": vstates,
+            },
+            f"gcloud kms keys versions list --key {key['name']} "
+            "--format='table(name.basename(),state,algorithm)'",
+        )
+        asset = Asset(
+            id=ctx.pid("kms", short),
+            type=AssetType.KEY,
+            name=f"KMS key {short}",
+            owner=ctx.owner,
+            evidence=[ev],
+            properties={
+                "project": p,
+                "kind": "cloud-kms",
+                "kms_purpose": key.get("purpose"),
+                "kms_algorithm": alg,
+                "protection_level": tmpl.get("protectionLevel"),
+                "rotation_days": _duration_days(key.get("rotationPeriod")),
+                "primary_state": (key.get("primary") or {}).get("state"),
+                "version_states": vstates,
+                # None = could not list versions; 0 = every version destroyed or
+                # scheduled for destruction (no key material left to protect).
+                "live_versions": live,
+            },
+            crypto_uses=[
+                CryptoUse(
+                    algorithm=label,
+                    purpose=purpose,
+                    protocol="Cloud KMS",
+                    key_size=size,
+                    parameters={"kms_algorithm": alg},
+                    quantum_risk=risk,
                     evidence=[ev],
-                    properties={
-                        "project": p,
-                        "kind": "cloud-kms",
-                        "kms_purpose": key.get("purpose"),
-                        "kms_algorithm": alg,
-                        "protection_level": tmpl.get("protectionLevel"),
-                        "rotation_days": _duration_days(key.get("rotationPeriod")),
-                        "primary_state": (key.get("primary") or {}).get("state"),
-                    },
-                    crypto_uses=[
-                        CryptoUse(
-                            algorithm=label,
-                            purpose=purpose,
-                            protocol="Cloud KMS",
-                            key_size=size,
-                            parameters={"kms_algorithm": alg},
-                            quantum_risk=risk,
-                            evidence=[ev],
-                        )
-                    ],
                 )
-                ctx.assets.append(asset)
-                n += 1
+            ],
+        )
+        ctx.assets.append(asset)
+        n += 1
     return n
 
 

@@ -27,5 +27,6 @@ includedPermissions:
   - cloudkms.locations.list
   - cloudkms.keyRings.list
   - cloudkms.cryptoKeys.list
+  - cloudkms.cryptoKeyVersions.list
   - iam.serviceAccounts.list
   - iam.serviceAccountKeys.list

@@ -166,7 +166,7 @@ whose API is not enabled or not permitted is listed under Coverage and skipped.
 | `load-balancers` | SSL policies (profile, minimum TLS, enabled suites), target HTTPS/SSL proxies, forwarding rules, compute SSL certificates; frontends without a policy get Google's default (COMPATIBLE, TLS 1.0) | `HYG-GCP-TLS-001` minimum TLS below 1.2, `PQC-GCP-TLS-002` RSA key exchange suites, `HYG-GCP-CIPHER-001` 3DES; high when a frontend uses the policy, low when it is unattached |
 | `certificate-manager` | Certificate Manager certificates (all locations) | shared certificate rules: `PQC-CERT-001`, `HYG-CERT-001` expiry, `HYG-CERT-003` small RSA |
 | `cloud-sql` | `sslMode` / `requireSsl`, public IP, server CA certificate | `HYG-GCP-SQL-001` unencrypted connections allowed (high with a public IP) |
-| `cloud-kms` | every key ring and key in every location: purpose, algorithm, protection level, rotation | `PQC-GCP-KMS-001` RSA decryption keys (key transport), `PQC-GCP-KMS-002` classical signing keys, `PQC-GCP-KMS-PQ-001` post-quantum keys (good news), `HYG-GCP-KMS-001` no or slow rotation |
+| `cloud-kms` | every key ring and key in every location: purpose, algorithm, protection level, rotation, version states (keys whose versions are all destroyed or scheduled for destruction are listed without findings) | `PQC-GCP-KMS-001` RSA decryption keys (key transport), `PQC-GCP-KMS-002` classical signing keys, `PQC-GCP-KMS-PQ-001` post-quantum keys (good news), `HYG-GCP-KMS-001` no or slow rotation |
 | `service-account-keys` | user-managed keys: algorithm, origin, age, disabled (never the key) | `HYG-GCP-SAKEY-001` (high when older than 90 days or smaller than 2048 bits) |
 
 The SSL policy does not say whether Google's front ends negotiate post-quantum key
