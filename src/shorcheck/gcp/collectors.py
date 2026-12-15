@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -51,6 +52,25 @@ PERMISSIONS = [
 # What Google documents for the COMPATIBLE profile, which is also what a load
 # balancer uses when no SSL policy is attached: TLS 1.0 and up, including RSA key
 # exchange and 3DES suites.
+# enabledFeatures of a COMPATIBLE policy as returned by the API (Dec 2026).
+COMPATIBLE_FEATURES = [
+    "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+    "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+    "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+    "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+    "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+    "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+    "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+    "TLS_RSA_WITH_AES_128_CBC_SHA",
+    "TLS_RSA_WITH_AES_128_GCM_SHA256",
+    "TLS_RSA_WITH_AES_256_CBC_SHA",
+    "TLS_RSA_WITH_AES_256_GCM_SHA384",
+]
+
 DEFAULT_POLICY_NOTE = (
     "No SSL policy attached: Google Cloud applies its default policy (COMPATIBLE "
     "profile, minimum TLS 1.0), which allows RSA key exchange and 3DES suites."
@@ -171,12 +191,10 @@ def _policy_asset(
     min_tls = policy.get("minTlsVersion", "TLS_1_0")
     profile = policy.get("profile", "COMPATIBLE")
     features = policy.get("enabledFeatures") or policy.get("customFeatures") or []
+    if not features and (default or profile == "COMPATIBLE"):
+        features = COMPATIBLE_FEATURES
     rsa_kex = [f for f in features if f.startswith("TLS_RSA_")]
     tdes = [f for f in features if "3DES" in f]
-    if default or (not features and profile == "COMPATIBLE"):
-        # Profile semantics from the documentation when the API gives no feature list.
-        rsa_kex = rsa_kex or ["TLS_RSA_WITH_AES_128_GCM_SHA256 (and other TLS_RSA_ suites)"]
-        tdes = tdes or ["TLS_RSA_WITH_3DES_EDE_CBC_SHA"]
     asset = Asset(
         id=asset_id,
         type=AssetType.TLS_POLICY,
@@ -239,6 +257,9 @@ def collect_load_balancers(ctx: Context) -> int:
         f"{COMPUTE}/projects/{p}/aggregated/sslPolicies", "sslPolicies"
     ):
         url = pol.get("selfLink", "")
+        if not pol.get("enabledFeatures") and url:
+            # The aggregated list leaves enabledFeatures out; a GET has them.
+            pol = {**pol, **c.get(url)}
         name = pol["name"] + _scope_suffix(url)
         ev = ctx.evidence(
             "gcp:compute.sslPolicies.aggregatedList",
@@ -391,42 +412,56 @@ def collect_load_balancers(ctx: Context) -> int:
 def collect_certificate_manager(ctx: Context) -> int:
     c, p = ctx.client, ctx.project
     n = 0
-    locations = c.list_all(f"{CERTMGR}/projects/{p}/locations", "locations")
-    for loc in locations:
-        lid = loc.get("locationId") or loc.get("name", "").rsplit("/", 1)[-1]
-        for cert in c.list_all(
-            f"{CERTMGR}/projects/{p}/locations/{lid}/certificates", "certificates"
-        ):
-            short = cert["name"].split("/locations/", 1)[-1]
-            ev = ctx.evidence(
-                "gcp:certificatemanager.certificates.list",
-                cert["name"],
-                {
-                    "status": "ok",
-                    "managed": "managed" in cert,
-                    "expireTime": cert.get("expireTime"),
-                    "sanDnsnames": cert.get("sanDnsnames", [])[:10],
-                    "scope": cert.get("scope", "DEFAULT"),
-                },
-                f"gcloud certificate-manager certificates describe {short.rsplit('/', 1)[-1]} "
-                f"--location {lid} --project {p} --format=json",
+    try:
+        # One call for every location ("-" is the API's wildcard).
+        certs = c.list_all(f"{CERTMGR}/projects/{p}/locations/-/certificates", "certificates")
+    except ApiError as exc:
+        if exc.status not in (400, 404):
+            raise
+        lids = [
+            loc.get("locationId") or loc.get("name", "").rsplit("/", 1)[-1]
+            for loc in c.list_all(f"{CERTMGR}/projects/{p}/locations", "locations")
+        ]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            per_loc = pool.map(
+                lambda lid: c.list_all(
+                    f"{CERTMGR}/projects/{p}/locations/{lid}/certificates", "certificates"
+                ),
+                lids,
             )
-            asset = certificate_asset(
-                ctx,
-                ctx.pid("certificate", short),
-                cert.get("pemCertificate", ""),
-                ev,
-                {
-                    "project": p,
-                    "resource": short,
-                    "source": "Certificate Manager",
-                    "managed_by": "Google (managed)" if "managed" in cert else "you",
-                    "used_by": [],
-                },
-            )
-            if asset:
-                ctx.assets.append(asset)
-                n += 1
+            certs = [cert for lst in per_loc for cert in lst]
+    for cert in certs:
+        lid = cert["name"].split("/locations/", 1)[-1].split("/", 1)[0]
+        short = cert["name"].split("/locations/", 1)[-1]
+        ev = ctx.evidence(
+            "gcp:certificatemanager.certificates.list",
+            cert["name"],
+            {
+                "status": "ok",
+                "managed": "managed" in cert,
+                "expireTime": cert.get("expireTime"),
+                "sanDnsnames": cert.get("sanDnsnames", [])[:10],
+                "scope": cert.get("scope", "DEFAULT"),
+            },
+            f"gcloud certificate-manager certificates describe {short.rsplit('/', 1)[-1]} "
+            f"--location {lid} --project {p} --format=json",
+        )
+        asset = certificate_asset(
+            ctx,
+            ctx.pid("certificate", short),
+            cert.get("pemCertificate", ""),
+            ev,
+            {
+                "project": p,
+                "resource": short,
+                "source": "Certificate Manager",
+                "managed_by": "Google (managed)" if "managed" in cert else "you",
+                "used_by": [],
+            },
+        )
+        if asset:
+            ctx.assets.append(asset)
+            n += 1
     return n
 
 
@@ -556,9 +591,20 @@ def _duration_days(text: str | None) -> float | None:
 def collect_kms(ctx: Context) -> int:
     c, p = ctx.client, ctx.project
     n = 0
-    for loc in c.list_all(f"{KMS}/projects/{p}/locations", "locations"):
-        lid = loc.get("locationId") or loc.get("name", "").rsplit("/", 1)[-1]
-        for ring in c.list_all(f"{KMS}/projects/{p}/locations/{lid}/keyRings", "keyRings"):
+    lids = [
+        loc.get("locationId") or loc.get("name", "").rsplit("/", 1)[-1]
+        for loc in c.list_all(f"{KMS}/projects/{p}/locations", "locations")
+    ]
+    # Key rings can be in any of ~50 locations: list them in parallel.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ring_lists = list(
+            pool.map(
+                lambda lid: c.list_all(f"{KMS}/projects/{p}/locations/{lid}/keyRings", "keyRings"),
+                lids,
+            )
+        )
+    for rings in ring_lists:
+        for ring in rings:
             for key in c.list_all(f"{KMS}/{ring['name']}/cryptoKeys", "cryptoKeys"):
                 tmpl = key.get("versionTemplate") or {}
                 alg = tmpl.get("algorithm") or (key.get("primary") or {}).get("algorithm", "?")

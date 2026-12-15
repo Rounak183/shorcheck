@@ -171,7 +171,17 @@ whose API is not enabled or not permitted is listed under Coverage and skipped.
 
 The SSL policy does not say whether Google's front ends negotiate post-quantum key
 exchange, so the report lists a `shorcheck scan IP:PORT` command for every
-external frontend to check that live.
+external frontend to check that live. In our test (December 2026) a global
+external Application Load Balancer accepted `X25519MLKEM768` even with a
+COMPATIBLE / TLS 1.0 policy: Google provides the post-quantum key exchange, and the
+SSL policy decides what older clients can fall back to (TLS 1.0, RSA key exchange).
+
+Tested end to end against a sandbox project with an HTTPS load balancer (one
+frontend with a COMPATIBLE / TLS 1.0 policy, one without a policy), a MODERN
+policy, compute and Certificate Manager certificates, a Cloud SQL instance that
+allowed unencrypted connections, four KMS keys (AES, RSA decrypt, ECDSA sign,
+ML-DSA-65 sign) and a user-managed service-account key: every resource was found
+and every finding was correct; a full scan took about 20 seconds.
 
 ### Code and configuration (`shorcheck code`)
 

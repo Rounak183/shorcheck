@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import socket
 import ssl
+import warnings
 from dataclasses import dataclass, field
 
 from .. import tls_wire as w
@@ -161,7 +162,12 @@ def describe_certificate(der: bytes) -> dict:
     from cryptography import x509
     from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 
-    cert = x509.load_der_x509_certificate(der)
+    with warnings.catch_warnings():
+        # Some real CAs (e.g. Cloud SQL server CAs) use non-positive serial numbers;
+        # cryptography warns but parses them, which is all we need for metadata.
+        warnings.simplefilter("ignore")
+        cert = x509.load_der_x509_certificate(der)
+        serial = cert.serial_number
     key = cert.public_key()
     if isinstance(key, rsa.RSAPublicKey):
         key_type, key_size, params = "RSA", key.key_size, {}
@@ -185,7 +191,7 @@ def describe_certificate(der: bytes) -> dict:
     return {
         "subject": cert.subject.rfc4514_string(),
         "issuer": cert.issuer.rfc4514_string(),
-        "serial": format(cert.serial_number, "x"),
+        "serial": format(serial, "x"),
         "not_before": cert.not_valid_before_utc.isoformat(),
         "not_after": cert.not_valid_after_utc.isoformat(),
         "public_key_type": key_type,
@@ -216,7 +222,8 @@ def check_default(host: str, port: int, timeout: float = 5.0) -> Evidence:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         with socket.create_connection((host, port), timeout=timeout) as raw:
-            with ctx.wrap_socket(raw, server_hostname=sni) as tls:
+            # For an IP target, Python checks the certificate's IP SANs and sends no SNI.
+            with ctx.wrap_socket(raw, server_hostname=sni or host) as tls:
                 name, _proto, bits = tls.cipher()
                 evidence.result.update(
                     {"version": tls.version(), "cipher": name, "cipher_bits": bits}

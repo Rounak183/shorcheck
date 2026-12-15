@@ -147,7 +147,7 @@ RESPONSES: dict[str, dict] = {
     f"https://certificatemanager.googleapis.com/v1/projects/{P}/locations": {
         "locations": [{"locationId": "global"}]
     },
-    f"https://certificatemanager.googleapis.com/v1/projects/{P}/locations/global/certificates": {
+    f"https://certificatemanager.googleapis.com/v1/projects/{P}/locations/-/certificates": {
         "certificates": [
             {
                 "name": f"projects/{P}/locations/global/certificates/api-cert",
@@ -374,6 +374,45 @@ def test_disabled_api_is_reported_not_fatal():
     assert "## Coverage" in render_markdown(res)
 
 
+def test_policy_features_fetched_when_list_omits_them():
+    url = f"{C}/global/sslPolicies/modern-only"
+    responses = dict(RESPONSES)
+    responses[f"{C}/aggregated/sslPolicies"] = {
+        "items": {
+            "global": {
+                "sslPolicies": [
+                    {
+                        "name": "modern-only",
+                        "selfLink": url,
+                        "profile": "MODERN",
+                        "minTlsVersion": "TLS_1_2",
+                    },
+                ]
+            }
+        }
+    }
+    responses[url] = {
+        "name": "modern-only",
+        "selfLink": url,
+        "profile": "MODERN",
+        "minTlsVersion": "TLS_1_2",
+        "enabledFeatures": ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"],
+    }
+    res = scan_gcp([P], client=FakeClient(responses), only=["load-balancers"])
+    pol = next(a for a in res.assets if a.name == "modern-only")
+    assert pol.properties["enabled_features"] == ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"]
+    assert not [f for f in res.findings if f.asset_id == pol.id]
+
+
+def test_certificate_manager_falls_back_to_locations():
+    cm = f"https://certificatemanager.googleapis.com/v1/projects/{P}/locations"
+    responses = dict(RESPONSES)
+    responses[f"{cm}/global/certificates"] = responses[f"{cm}/-/certificates"]
+    client = FakeClient(responses, fail={f"{cm}/-/": ApiError(400, "error", "bad location")})
+    res = scan_gcp([P], client=client, only=["certificate-manager"])
+    assert any(a.name == "CN=api.demo.test" for a in res.assets)
+
+
 def test_only_runs_selected_collectors():
     client = FakeClient()
     scan_gcp([P], client=client, only=["cloud-kms"])
@@ -413,6 +452,7 @@ def test_client_is_read_only_and_google_only():
         (403, {"error": {"message": "caller does not have permission"}}, "permission-denied"),
         (403, {"error": {"message": "requires a quota project"}}, "needs-quota-project"),
         (404, {}, "not-found"),
+        (403, {"error": {"message": "Billing is disabled for project 1."}}, "billing-disabled"),
     ],
 )
 def test_error_classification(status, body, kind):

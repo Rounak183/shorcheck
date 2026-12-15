@@ -22,10 +22,12 @@ from .rules import evaluate_gcp
 __all__ = ["COLLECTORS", "PERMISSIONS", "ApiError", "CredentialsError", "GcpClient", "scan_gcp"]
 
 LIMITATIONS = [
-    "Reads configuration, not traffic: whether a load balancer actually negotiates "
-    "post-quantum key exchange (X25519MLKEM768) is decided by Google's front ends and "
-    "is not visible in the SSL policy. Probe the frontends with 'shorcheck scan IP:PORT' "
-    "(the report lists the commands).",
+    "Reads configuration, not traffic: whether a load balancer negotiates post-quantum "
+    "key exchange (X25519MLKEM768) is decided by Google's front ends and is not visible "
+    "in the SSL policy. In our test (December 2026) a global external Application Load "
+    "Balancer accepted X25519MLKEM768 even with a COMPATIBLE / TLS 1.0 policy; the policy "
+    "decides what older clients can fall back to. Probe the frontends with 'shorcheck "
+    "scan IP:PORT' (the report lists the commands).",
     "Covers load balancer SSL policies, target HTTPS/SSL proxies and their certificates, "
     "Certificate Manager, Cloud SQL, Cloud KMS and user-managed service-account keys. Not "
     "yet: GKE ingress/Gateway TLS, Cloud Run/App Engine custom domains, Cloud Storage "

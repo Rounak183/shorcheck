@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,6 +57,8 @@ def _classify(status: int, body: dict[str, Any]) -> str:
     text = " ".join(reasons + [str(err.get("status", "")), str(err.get("message", ""))])
     if "SERVICE_DISABLED" in text or "accessNotConfigured" in text or "has not been used" in text:
         return "api-disabled"
+    if "billing" in text.lower() and ("disabled" in text.lower() or "BILLING" in text):
+        return "billing-disabled"
     if "quota project" in text.lower():
         return "needs-quota-project"
     if status == 403:
@@ -122,10 +125,12 @@ class GcpClient:
         self.token_source = "given"
         self.timeout = timeout
         self.calls = 0
+        self._lock = threading.Lock()
 
     def _bearer(self) -> str:
-        if self._token is None:
-            self._token, self.token_source = default_token()
+        with self._lock:
+            if self._token is None:
+                self._token, self.token_source = default_token()
         return self._token() if callable(self._token) else self._token
 
     def get(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -142,7 +147,8 @@ class GcpClient:
                 "User-Agent": USER_AGENT,
             },
         )
-        self.calls += 1
+        with self._lock:
+            self.calls += 1
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
                 return json.loads(resp.read() or b"{}")
