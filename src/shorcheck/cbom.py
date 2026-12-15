@@ -732,19 +732,25 @@ class _Bom:
         self._note(pref, _worst(a.crypto_uses), "DNSSEC", False)
 
     # -- Google Cloud
-    def add_gcp(self, result: ScanResult) -> None:
+    def add_cloud(self, result: ScanResult) -> None:
+        """Google Cloud and AWS configuration scans (same asset shapes)."""
         by_id = {a.id: a for a in result.assets}
+        provider = result.environment.get("scan_type", "gcp")
         for a in result.assets:
+            if a.properties.get("location_uri"):
+                where = f"{a.properties['location_uri']}/" + a.id.split(":", 3)[-1]
+            else:
+                where = f"gcp://{a.properties.get('project', '')}/" + a.id.split(":", 3)[-1]
             loc = {
-                "location": f"gcp://{a.properties.get('project', '')}/" + a.id.split(":", 3)[-1],
-                "additionalContext": "shorcheck GCP collector",
+                "location": where,
+                "additionalContext": f"shorcheck {provider.upper()} collector",
             }
             if a.type == AssetType.CERTIFICATE:
                 self._certificate(a, loc)
             elif a.type == AssetType.KEY:
                 self._cloud_key(a, loc)
             elif a.type == AssetType.TLS_POLICY:
-                ref = self.protocol("tls", f"SSL policy {a.name}", None, f"gcp-{a.id}")
+                ref = self.protocol("tls", f"TLS policy {a.name}", None, f"gcp-{a.id}")
                 props = self.components[ref]["cryptoProperties"]["protocolProperties"]
                 feats = a.properties.get("enabled_features") or []
                 if feats:
@@ -762,10 +768,12 @@ class _Bom:
                     for r in refs:
                         self._depend(ref, r)
                 self._occurrence(ref, loc)
-                self._note(ref, _worst(a.crypto_uses), "GCP SSL policy", False)
+                self._note(ref, _worst(a.crypto_uses), f"{provider.upper()} TLS policy", False)
             elif a.type == AssetType.LB_FRONTEND:
                 svc = f"service/{_slug(a.id)}"
-                ep = f"tls://{a.properties.get('ip')}:{a.properties.get('port')}"
+                ep = a.properties.get("endpoint_uri") or (
+                    f"tls://{a.properties.get('ip')}:{a.properties.get('port')}"
+                )
                 self.services.append({"bom-ref": svc, "name": a.name, "endpoints": [ep]})
                 pol = by_id.get(a.properties.get("ssl_policy", ""))
                 if pol:
@@ -778,6 +786,10 @@ class _Bom:
                 ca = a.properties.get("server_ca")
                 if ca:
                     self._depend(svc, f"crypto/certificate/{_slug(ca)}")
+                for use in a.crypto_uses:  # e.g. the RDS server CA, known by name only
+                    r = self.add_use(use, loc, False)
+                    if r:
+                        self._depend(svc, r)
         # Frontends can be listed before their policy: drop links to refs never created.
         known = set(self.components) | {s["bom-ref"] for s in self.services}
         for ref, on in self.deps.items():
@@ -854,8 +866,8 @@ def build_cbom(result: ScanResult, *, include_tests: bool | None = None) -> dict
     scan_type = result.environment.get("scan_type") or "endpoints"
     if is_code:
         apps = bom.add_code(result)
-    elif scan_type == "gcp":
-        bom.add_gcp(result)
+    elif scan_type in ("gcp", "aws"):
+        bom.add_cloud(result)
     else:
         bom.add_endpoints(result)
 

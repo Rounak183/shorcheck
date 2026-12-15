@@ -52,10 +52,10 @@ def render_json(result: ScanResult) -> str:
 def render_markdown(result: ScanResult) -> str:
     if result.environment.get("scan_type") == "code":
         return render_code_markdown(result)
-    if result.environment.get("scan_type") == "gcp":
-        from .gcp.report import render_gcp_markdown
+    if result.environment.get("scan_type") in ("gcp", "aws"):
+        from .cloudreport import render_cloud_markdown
 
-        return render_gcp_markdown(result)
+        return render_cloud_markdown(result)
     assets = {a.id: a for a in result.assets}
     by_asset = Counter(f.asset_id for f in result.findings)
     sev_count = Counter(f.severity for f in result.findings)

@@ -65,8 +65,13 @@ setting and the owner that controls it (provider vs. team).
 
 ## M4: more clouds, policies and runtime
 
-- AWS (ELB/CloudFront security policies, ACM, RDS `rds.force_ssl`, KMS) and Azure
-  (Front Door / App Gateway TLS policies, Key Vault, Azure SQL minimal TLS).
+- AWS (ELB/CloudFront security policies, ACM, RDS `rds.force_ssl`, KMS).
+  **Done in 0.7.0** (`shorcheck aws`: ALB/NLB and Classic Load Balancers,
+  CloudFront, API Gateway custom domains, ACM and IAM certificates, KMS including
+  ML-DSA / ML-KEM keys, RDS/Aurora TLS and CA, EC2 key pairs). Still to do:
+  default execute-api endpoints, ElastiCache/MSK/OpenSearch in-transit TLS,
+  Site-to-Site VPN, several accounts per run (AWS Organizations).
+- Azure (Front Door / App Gateway TLS policies, Key Vault, Azure SQL minimal TLS).
 - Policy packs mapping findings to NIST IR 8547 (transition timeline), CNSA 2.0,
   and regulator-specific controls.
 - Optional runtime plugins, e.g. PostgreSQL `pg_stat_ssl` to see which client

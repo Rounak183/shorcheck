@@ -48,6 +48,7 @@ __all__ = [
     "render_cbom",
     "render_markdown",
     "render_sarif",
+    "scan_aws",
     "scan_code",
     "scan_endpoints",
     "scan_gcp",
@@ -98,6 +99,25 @@ def scan_gcp(
     from .gcp import scan_gcp as _scan_gcp
 
     return _scan_gcp(list(projects), owner=owner, only=only)
+
+
+def scan_aws(
+    *,
+    profile: str | None = None,
+    regions: list[str] | None = None,
+    owner: str | None = None,
+    only: list[str] | None = None,
+) -> ScanResult:
+    """Read the crypto configuration of one AWS account (read-only API calls).
+
+    Uses the normal AWS credential chain or ``profile`` (``pip install shorcheck[aws]``).
+    ``regions`` defaults to every region enabled for the account; ``only`` limits the
+    collectors, e.g. ``["kms"]``. A collector that is not permitted is reported in the
+    account asset's ``properties["collectors"]`` instead of raising.
+    """
+    from .aws import scan_aws as _scan_aws
+
+    return _scan_aws(profile=profile, regions=regions, owner=owner, only=only)
 
 
 def render_markdown(result: ScanResult) -> str:

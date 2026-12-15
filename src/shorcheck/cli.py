@@ -5,6 +5,7 @@ shorcheck code ./my-service https://github.com/org/repo --owner payments --forma
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 shorcheck code . --format cbom --out cbom.json
 shorcheck gcp --project my-project --format md --out gcp.md
+shorcheck aws --profile my-profile --region eu-west-1 --out aws.md
 shorcheck code . --format json --out baseline.json        # once
 shorcheck code . --baseline baseline.json --fail-on high  # later: only new findings fail
 """
@@ -145,6 +146,54 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SEVERITY",
         help="exit with status 1 if a finding of this severity or worse is found",
     )
+
+    a = sub.add_parser(
+        "aws",
+        help="read the crypto configuration of an AWS account (read-only)",
+        description="Inventory load balancer and CloudFront TLS policies, API Gateway "
+        "domains, ACM/IAM certificates, KMS keys, RDS TLS settings and EC2 key pairs. "
+        "Read-only: only Describe/List/Get API calls. Credentials: the normal AWS chain "
+        "(pip install shorcheck[aws]).",
+    )
+    a.add_argument("--profile", help="AWS profile to use (default: the normal AWS chain)")
+    a.add_argument(
+        "--region",
+        action="append",
+        metavar="REGION",
+        help="region to scan (repeatable; default: every region enabled for the account)",
+    )
+    a.add_argument("--owner", help="team that owns this account (recorded on every item)")
+    a.add_argument(
+        "--only",
+        action="append",
+        metavar="COLLECTOR",
+        choices=[
+            "load-balancers",
+            "classic-load-balancers",
+            "cloudfront",
+            "api-gateway",
+            "acm",
+            "iam-server-certificates",
+            "kms",
+            "rds",
+            "ec2-key-pairs",
+        ],
+        help="run only this collector (repeatable)",
+    )
+    a.add_argument("--format", choices=["md", "json", "cbom"], default="md", help="report format")
+    a.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
+    a.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="JSON report of an earlier scan: mark findings as new, worse, unchanged or "
+        "fixed, and let --fail-on count only new and worse ones",
+    )
+    a.add_argument(
+        "--fail-on",
+        choices=[s.value for s in Severity if s != Severity.INFO],
+        metavar="SEVERITY",
+        help="exit with status 1 if a finding of this severity or worse is found",
+    )
     return parser
 
 
@@ -187,10 +236,17 @@ def main(argv: list[str] | None = None) -> int:
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
         if args.fail_on and _failing(result.findings, args.fail_on, include_tests=True):
             return 1
-    elif args.command == "gcp":
-        from .gcp import scan_gcp
+    elif args.command in ("gcp", "aws"):
+        if args.command == "gcp":
+            from .gcp import scan_gcp
 
-        result = scan_gcp(args.project, owner=args.owner, only=args.only)
+            result = scan_gcp(args.project, owner=args.owner, only=args.only)
+        else:
+            from .aws import scan_aws
+
+            result = scan_aws(
+                profile=args.profile, regions=args.region, owner=args.owner, only=args.only
+            )
         if args.baseline and not _apply_baseline(result, args.baseline):
             return 2
         if args.format == "json":

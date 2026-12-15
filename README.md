@@ -8,9 +8,11 @@ shorcheck builds an evidence-based inventory of the cryptography your systems
 actually use, rates each item's exposure to a future quantum computer, and writes a
 report you can hand to an auditor or regulator.
 
-Milestone M1 covers **live endpoints**: TLS, SSH and DNSSEC. M1.5 adds a first,
-simple **code and configuration scanner** (`shorcheck code`). Cloud configuration
-collectors and CBOM output follow (see [ROADMAP.md](ROADMAP.md)).
+It reads three kinds of source: **live endpoints** (TLS, SSH, DNSSEC:
+`shorcheck scan`), **source code and configuration** (`shorcheck code`) and
+**cloud configuration** on Google Cloud (`shorcheck gcp`) and AWS
+(`shorcheck aws`). Output is Markdown, JSON, SARIF and CycloneDX 1.6 CBOM, with a
+diff mode for CI (see [ROADMAP.md](ROADMAP.md) for what comes next).
 
 ## Why
 
@@ -46,6 +48,7 @@ pipx install shorcheck      # or: pip install shorcheck   (Python >= 3.10)
 
 For Google Cloud scans with Application Default Credentials: `pipx install
 "shorcheck[gcp]"` (without the extra, shorcheck uses the `gcloud` CLI for a token).
+For AWS scans: `pipx install "shorcheck[aws]"` (adds boto3).
 
 From a checkout, for development: `pip install -e ".[dev]"`.
 
@@ -217,6 +220,43 @@ policy, compute and Certificate Manager certificates, a Cloud SQL instance that
 allowed unencrypted connections, four KMS keys (AES, RSA decrypt, ECDSA sign,
 ML-DSA-65 sign) and a user-managed service-account key: every resource was found
 and every finding was correct; a full scan took about 20 seconds.
+
+### AWS configuration (`shorcheck aws`)
+
+```bash
+aws sso login --profile my-profile             # or any normal AWS credentials
+shorcheck aws --profile my-profile --out aws.md
+shorcheck aws --profile prod --region eu-west-1 --region us-east-1 --owner platform
+shorcheck aws --profile my-profile --only kms --format cbom --out kms.cdx.json
+```
+
+One account per run (the account of the credentials); by default every region
+enabled for it. Read-only: the client refuses any API operation that is not a
+`Describe*`, `List*` or `Get*` call, and never reads secrets or key material. The
+minimum permissions are in
+[`deploy/aws/shorcheck-reader-policy.json`](deploy/aws/shorcheck-reader-policy.json);
+the AWS managed `SecurityAudit` policy also covers them. A collector that is not
+permitted in a region is listed under Coverage (status `partial`) and skipped.
+
+| Collector | What is read | Rules |
+|---|---|---|
+| `load-balancers` | ALB and NLB HTTPS/TLS listeners, their security policy (protocols and cipher list from `DescribeSSLPolicies`) and certificates | `HYG-AWS-TLS-001` minimum TLS below 1.2, `PQC-AWS-TLS-002` RSA key exchange suites, `HYG-AWS-CIPHER-001` 3DES, `PQC-AWS-TLS-001` no post-quantum key exchange (policy without `-PQ-`) |
+| `classic-load-balancers` | Classic Load Balancer HTTPS/SSL listeners and their negotiation policy | the same TLS rules; Classic Load Balancers cannot offer post-quantum key exchange |
+| `cloudfront` | distributions: viewer security policy (or the default `*.cloudfront.net` certificate, TLS 1.0), certificate, custom origins | `HYG-AWS-TLS-001`, `HYG-AWS-CF-ORIGIN-001` plaintext to the origin, `HYG-AWS-CF-ORIGIN-002` TLS below 1.2 to the origin |
+| `api-gateway` | REST and HTTP API custom domains: security policy, endpoint type, certificate | `HYG-AWS-TLS-001` (`TLS_1_0`), `PQC-AWS-TLS-001` (policies without `PQ`) |
+| `acm` | every ACM certificate (all key types): key and signature algorithm, expiry, type | shared certificate rules: `PQC-CERT-001`, `HYG-CERT-001` expiry, `HYG-CERT-003` small RSA |
+| `iam-server-certificates` | certificates uploaded to IAM (public certificate only) | shared certificate rules |
+| `kms` | every KMS key: key spec, usage, state, manager, rotation (keys pending deletion are listed without findings) | `PQC-AWS-KMS-001` RSA decryption and ECDH key-agreement keys, `PQC-AWS-KMS-002` classical signing keys, `PQC-AWS-KMS-PQ-001` ML-DSA / ML-KEM keys (good news), `HYG-AWS-KMS-001` customer key without rotation |
+| `rds` | RDS and Aurora instances: `rds.force_ssl` / `require_secure_transport` from the (cluster) parameter group, public access, server CA | `HYG-AWS-RDS-001` unencrypted connections allowed (high when public), `HYG-AWS-RDS-002` expired `rds-ca-2019` |
+| `ec2-key-pairs` | EC2 SSH key pairs: type and age (never the key) | `PQC-AWS-SSHKEY-001` (low for RSA, info for ed25519) |
+
+Unlike Google Cloud, AWS makes post-quantum key exchange a setting: ALB and NLB
+offer hybrid `X25519MLKEM768` only with the `...-PQ-2025-09` security policies
+(opt-in since November 2025; the CLI, CloudFormation and CDK still default to
+`ELBSecurityPolicy-2016-08`, which also allows TLS 1.0 and RSA key exchange), and
+API Gateway only with its `SecurityPolicy_*PQ*` policies. CloudFront offers it
+under every policy. The report lists a `shorcheck scan HOST:443` command for every
+public frontend so you can confirm it live.
 
 ### Code and configuration (`shorcheck code`)
 

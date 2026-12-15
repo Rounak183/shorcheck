@@ -90,8 +90,9 @@ class _Scan:
         """The thing that has to be scanned again to tell whether ``f`` is fixed."""
         if self.type == "code":
             return (f.get("properties") or {}).get("repo", "")
-        if self.type == "gcp":
-            return f["asset_id"].split(":")[1] if f["asset_id"].startswith("gcp:") else ""
+        if self.type in ("gcp", "aws"):
+            prefix = f"{self.type}:"
+            return f["asset_id"].split(":")[1] if f["asset_id"].startswith(prefix) else ""
         subject = self.subject(f)
         return subject.split("@", 1)[1] if subject.startswith("cert@") else f["asset_id"]
 
@@ -101,8 +102,8 @@ class _Scan:
             if scope in self.repos or (not self.multi_repo and len(self.repos) == 1):
                 return "ok"
             return "failed" if self.errors else "absent"
-        if self.type == "gcp":
-            project = self.assets.get(f"gcp:{scope}")
+        if self.type in ("gcp", "aws"):
+            project = self.assets.get(f"{self.type}:{scope}")
             if not project:
                 return "failed" if scope in self.errors else "absent"
             statuses = (project.get("properties") or {}).get("collectors") or {}

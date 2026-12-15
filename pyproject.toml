@@ -33,6 +33,7 @@ Roadmap = "https://github.com/Rounak183/shorcheck/blob/main/ROADMAP.md"
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff>=0.4"]
 gcp = ["google-auth[requests]>=2.20"]  # Application Default Credentials (else gcloud CLI)
+aws = ["boto3>=1.34"]
 
 [project.scripts]
 shorcheck = "shorcheck.cli:main"
