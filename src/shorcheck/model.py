@@ -40,6 +40,10 @@ class AssetType(str, Enum):
     DNS_ZONE = "dns-zone"
     REPOSITORY = "repository"  # a source code repository (local folder or git URL)
     SOURCE_FILE = "source-file"  # one file inside a repository
+    CLOUD_PROJECT = "cloud-project"  # a cloud project / account that was inventoried
+    TLS_POLICY = "tls-policy"  # a cloud TLS policy (e.g. a GCP SSL policy)
+    LB_FRONTEND = "lb-frontend"  # a load balancer frontend (forwarding rule + proxy)
+    DATABASE = "database"  # a managed database instance
 
 
 class Purpose(str, Enum):

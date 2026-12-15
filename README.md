@@ -44,6 +44,9 @@ those directly.
 pipx install shorcheck      # or: pip install shorcheck   (Python >= 3.10)
 ```
 
+For Google Cloud scans with Application Default Credentials: `pipx install
+"shorcheck[gcp]"` (without the extra, shorcheck uses the `gcloud` CLI for a token).
+
 From a checkout, for development: `pip install -e ".[dev]"`.
 
 This installs the `shorcheck` command. El Portero fans can type `portero` instead: it is the same command.
@@ -97,7 +100,7 @@ jobs:
       security-events: write   # to upload SARIF
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.4.0
+      - uses: Rounak183/shorcheck@v0.5.0
         with:
           fail-on: high          # optional: fail the job on high or critical findings
 ```
@@ -141,6 +144,34 @@ live = scan_endpoints(["example.com"], ssh=["github.com"])
 | Negotiated version and cipher, certificate key type/size, signature algorithm, issuer, expiry, chain validity | Normal handshake via Python's `ssl` |
 | SSH key exchange and host key algorithms, post-quantum hybrids (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`) | Read the server's KEXINIT, then disconnect |
 | DNSSEC | DNSKEY at the zone, DS at the parent, DNSKEY at the parent; algorithms recorded |
+
+### Google Cloud configuration (`shorcheck gcp`)
+
+```bash
+gcloud auth application-default login          # once; or use a service account
+shorcheck gcp --project my-project --out gcp.md
+shorcheck gcp --project prod --project staging --owner platform --format json
+shorcheck gcp --project my-project --only cloud-kms --format cbom --out kms.cdx.json
+```
+
+Read-only: shorcheck only sends `GET` requests, asks for the read-only
+cloud-platform scope where the credentials allow it, and never reads secrets or
+key material. The minimum permissions are in
+[`deploy/gcp/shorcheck-reader-role.yaml`](deploy/gcp/shorcheck-reader-role.yaml),
+a custom-role file you can create with `gcloud iam roles create`. A collector
+whose API is not enabled or not permitted is listed under Coverage and skipped.
+
+| Collector | What is read | Rules |
+|---|---|---|
+| `load-balancers` | SSL policies (profile, minimum TLS, enabled suites), target HTTPS/SSL proxies, forwarding rules, compute SSL certificates; frontends without a policy get Google's default (COMPATIBLE, TLS 1.0) | `HYG-GCP-TLS-001` minimum TLS below 1.2, `PQC-GCP-TLS-002` RSA key exchange suites, `HYG-GCP-CIPHER-001` 3DES; high when a frontend uses the policy, low when it is unattached |
+| `certificate-manager` | Certificate Manager certificates (all locations) | shared certificate rules: `PQC-CERT-001`, `HYG-CERT-001` expiry, `HYG-CERT-003` small RSA |
+| `cloud-sql` | `sslMode` / `requireSsl`, public IP, server CA certificate | `HYG-GCP-SQL-001` unencrypted connections allowed (high with a public IP) |
+| `cloud-kms` | every key ring and key in every location: purpose, algorithm, protection level, rotation | `PQC-GCP-KMS-001` RSA decryption keys (key transport), `PQC-GCP-KMS-002` classical signing keys, `PQC-GCP-KMS-PQ-001` post-quantum keys (good news), `HYG-GCP-KMS-001` no or slow rotation |
+| `service-account-keys` | user-managed keys: algorithm, origin, age, disabled (never the key) | `HYG-GCP-SAKEY-001` (high when older than 90 days or smaller than 2048 bits) |
+
+The SSL policy does not say whether Google's front ends negotiate post-quantum key
+exchange, so the report lists a `shorcheck scan IP:PORT` command for every
+external frontend to check that live.
 
 ### Code and configuration (`shorcheck code`)
 
@@ -231,7 +262,7 @@ source of the other formats. Code scans can also be written as SARIF 2.1.0
 
 ### CBOM (CycloneDX 1.6)
 
-`--format cbom` (for both `code` and `scan`) writes a CycloneDX 1.6
+`--format cbom` (for `code`, `scan` and `gcp`) writes a CycloneDX 1.6
 cryptography bill of materials, the format CBOM tools such as CBOMkit and
 Dependency-Track read:
 

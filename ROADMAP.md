@@ -28,6 +28,9 @@ call-level Go detection, Java/Kotlin (`KeyPairGenerator`, `Cipher.getInstance`).
 
 ## M2: Google Cloud collectors
 
+**Done in 0.5.0** (`shorcheck gcp`), except diff mode. Still to do: diff mode,
+GKE ingress / Gateway TLS, Cloud Run and App Engine custom domains, VPN (IKE).
+
 Read the configuration behind the endpoints, so findings can be attributed to the
 setting and the owner that controls it (provider vs. team).
 

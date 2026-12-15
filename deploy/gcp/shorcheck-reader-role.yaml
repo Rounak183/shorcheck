@@ -1,0 +1,31 @@
+# Minimum read-only custom role for shorcheck's Google Cloud collectors.
+#
+#   gcloud iam roles create shorcheckReader --project PROJECT \
+#       --file deploy/gcp/shorcheck-reader-role.yaml
+#   gcloud projects add-iam-policy-binding PROJECT \
+#       --member user:you@example.com --role projects/PROJECT/roles/shorcheckReader
+#
+# Every permission is a list permission: shorcheck reads configuration metadata
+# and never reads secrets or key material. The basic Viewer role (roles/viewer)
+# should include all of them as well.
+title: shorcheck reader
+description: Read-only access for the shorcheck post-quantum crypto inventory.
+stage: GA
+includedPermissions:
+  - compute.sslPolicies.list
+  - compute.regionSslPolicies.list
+  - compute.targetHttpsProxies.list
+  - compute.regionTargetHttpsProxies.list
+  - compute.targetSslProxies.list
+  - compute.forwardingRules.list
+  - compute.globalForwardingRules.list
+  - compute.sslCertificates.list
+  - compute.regionSslCertificates.list
+  - certificatemanager.locations.list
+  - certificatemanager.certs.list
+  - cloudsql.instances.list
+  - cloudkms.locations.list
+  - cloudkms.keyRings.list
+  - cloudkms.cryptoKeys.list
+  - iam.serviceAccounts.list
+  - iam.serviceAccountKeys.list

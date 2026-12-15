@@ -164,7 +164,7 @@ def classify(use: CryptoUse) -> Algo | None:
         )
     if low.startswith("sntrup761x25519"):
         return Algo("sntrup761x25519-sha512", "kem", functions=["encapsulate", "decapsulate"])
-    m = re.search(r"ml-?kem-?(512|768|1024)", low)
+    m = re.search(r"ml[-_]?kem[-_]?(512|768|1024)", low)
     if m:
         return Algo(
             f"ML-KEM-{m.group(1)}",
@@ -176,9 +176,9 @@ def classify(use: CryptoUse) -> Algo | None:
                 m.group(1), "2.16.840.1.101.3.4.4.3"
             ),
         )
-    if re.search(r"\bml-?kem\b", low):
+    if re.search(r"\bml[-_]?kem\b", low):
         return Algo("ML-KEM", "kem", functions=["encapsulate", "decapsulate"])
-    m = re.search(r"ml-?dsa-?(44|65|87)", low)
+    m = re.search(r"ml[-_]?dsa[-_]?(44|65|87)", low)
     if m:
         return Algo(
             f"ML-DSA-{m.group(1)}",
@@ -190,8 +190,10 @@ def classify(use: CryptoUse) -> Algo | None:
                 m.group(1), "2.16.840.1.101.3.4.3.19"
             ),
         )
-    if re.search(r"slh-?dsa|sphincs", low):
+    if re.search(r"slh[-_]?dsa|sphincs", low):
         return Algo("SLH-DSA", "signature", functions=["sign", "verify"])
+    if "xwing" in low:
+        return Algo("X-Wing", "kem", functions=["encapsulate", "decapsulate"], nist_quantum_level=3)
 
     # --- key material (private keys committed to a repository): the key's algorithm
     if p == Purpose.KEY_MATERIAL:
@@ -300,6 +302,31 @@ def classify(use: CryptoUse) -> Algo | None:
         return _rsa(f"RSA-SHA{m.group(1)}", None, padding="pkcs1v15", functions=["sign", "verify"])
     if low in ("rsassa-pss", "rsassapss"):
         return _rsa("RSASSA-PSS", None, functions=["sign", "verify"])
+
+    # --- Cloud KMS labels (see shorcheck.gcp.collectors.kms_algorithm)
+    m = re.match(r"rsa-(\d{4}) (decryption|signing)", low)
+    if m:
+        bits = int(m.group(1))
+        if m.group(2) == "decryption":
+            return _rsa("RSA", bits, primitive="pke", padding="oaep", functions=["decrypt"])
+        return _rsa("RSA", bits, functions=["sign"])
+    m = re.match(r"ecdsa (p256|p384|secp256k1) signing", low)
+    if m:
+        if m.group(1) == "secp256k1":
+            return Algo("ECDSA-secp256k1", "signature", curve="secp256k1", nist_quantum_level=0)
+        return _ecdsa(m.group(1)[1:])
+    if low == "ed25519 signing":
+        return Algo(
+            "Ed25519",
+            "signature",
+            curve="Ed25519",
+            functions=["sign", "verify"],
+            classical_level=128,
+            nist_quantum_level=0,
+        )
+    m = re.match(r"hmac-sha(\d+)", low)
+    if m:
+        return Algo(f"HMAC-SHA{m.group(1)}", "mac", functions=["tag"])
 
     # --- generic names from code detectors
     if low.startswith("rsa key transport"):
@@ -704,6 +731,90 @@ class _Bom:
         self._occurrence(pref, occ)
         self._note(pref, _worst(a.crypto_uses), "DNSSEC", False)
 
+    # -- Google Cloud
+    def add_gcp(self, result: ScanResult) -> None:
+        by_id = {a.id: a for a in result.assets}
+        for a in result.assets:
+            loc = {
+                "location": f"gcp://{a.properties.get('project', '')}/" + a.id.split(":", 3)[-1],
+                "additionalContext": "shorcheck GCP collector",
+            }
+            if a.type == AssetType.CERTIFICATE:
+                self._certificate(a, loc)
+            elif a.type == AssetType.KEY:
+                self._cloud_key(a, loc)
+            elif a.type == AssetType.TLS_POLICY:
+                ref = self.protocol("tls", f"SSL policy {a.name}", None, f"gcp-{a.id}")
+                props = self.components[ref]["cryptoProperties"]["protocolProperties"]
+                feats = a.properties.get("enabled_features") or []
+                if feats:
+                    props["cipherSuites"] = [{"name": f} for f in feats]
+                refs = []
+                for use in a.crypto_uses:
+                    if use.purpose == Purpose.PROTOCOL:
+                        props["version"] = use.algorithm.replace("TLS ", "") + "+"
+                        continue
+                    r = self.add_use(use, loc, False)
+                    if r:
+                        refs.append(r)
+                if refs:
+                    props["cryptoRefArray"] = refs
+                    for r in refs:
+                        self._depend(ref, r)
+                self._occurrence(ref, loc)
+                self._note(ref, _worst(a.crypto_uses), "GCP SSL policy", False)
+            elif a.type == AssetType.LB_FRONTEND:
+                svc = f"service/{_slug(a.id)}"
+                ep = f"tls://{a.properties.get('ip')}:{a.properties.get('port')}"
+                self.services.append({"bom-ref": svc, "name": a.name, "endpoints": [ep]})
+                pol = by_id.get(a.properties.get("ssl_policy", ""))
+                if pol:
+                    self._depend(svc, f"crypto/protocol/{_slug('gcp-' + pol.id)}")
+                for cid in a.properties.get("certificates", []):
+                    self._depend(svc, f"crypto/certificate/{_slug(cid)}")
+            elif a.type == AssetType.DATABASE:
+                svc = f"service/{_slug(a.id)}"
+                self.services.append({"bom-ref": svc, "name": a.name})
+                ca = a.properties.get("server_ca")
+                if ca:
+                    self._depend(svc, f"crypto/certificate/{_slug(ca)}")
+        # Frontends can be listed before their policy: drop links to refs never created.
+        known = set(self.components) | {s["bom-ref"] for s in self.services}
+        for ref, on in self.deps.items():
+            self.deps[ref] = [r for r in on if r in known]
+
+    def _cloud_key(self, a: Asset, occ: dict[str, Any]) -> None:
+        use = a.crypto_uses[0]
+        aref = self.add_use(use, occ, False)
+        algo = self.components[aref] if aref else None
+        prim = algo["cryptoProperties"]["algorithmProperties"]["primitive"] if algo else ""
+        kind = "secret-key" if prim in ("ae", "block-cipher", "mac") else "private-key"
+        ref = f"crypto/key/{_slug(a.id)}"
+        rcm: dict[str, Any] = {"type": kind, "id": a.id.split(":", 3)[-1]}
+        if aref:
+            rcm["algorithmRef"] = aref
+            self._depend(ref, aref)
+        if use.key_size:
+            rcm["size"] = use.key_size
+        state = a.properties.get("primary_state")
+        if state == "ENABLED" or (
+            a.properties.get("kind") == "service-account-key" and not a.properties.get("disabled")
+        ):
+            rcm["state"] = "active"
+        elif state == "DISABLED" or a.properties.get("disabled"):
+            rcm["state"] = "suspended"
+        self.components[ref] = {
+            "type": "cryptographic-asset",
+            "bom-ref": ref,
+            "name": a.name,
+            "cryptoProperties": {
+                "assetType": "related-crypto-material",
+                "relatedCryptoMaterialProperties": rcm,
+            },
+        }
+        self._occurrence(ref, occ)
+        self._note(ref, use.quantum_risk.value, use.algorithm, False)
+
     # -- output
     def finish(self) -> list[dict[str, Any]]:
         out = []
@@ -738,8 +849,11 @@ def build_cbom(result: ScanResult, *, include_tests: bool | None = None) -> dict
         include_tests = bool(result.environment.get("include_tests"))
     bom = _Bom(include_tests)
     apps: list[dict[str, Any]] = []
+    scan_type = result.environment.get("scan_type") or "endpoints"
     if is_code:
         apps = bom.add_code(result)
+    elif scan_type == "gcp":
+        bom.add_gcp(result)
     else:
         bom.add_endpoints(result)
 
@@ -758,7 +872,7 @@ def build_cbom(result: ScanResult, *, include_tests: bool | None = None) -> dict
             ]
         },
         "properties": [
-            {"name": "shorcheck:scan-type", "value": "code" if is_code else "endpoints"},
+            {"name": "shorcheck:scan-type", "value": scan_type},
             {"name": "shorcheck:include-tests", "value": str(include_tests).lower()},
             *({"name": "shorcheck:target", "value": t} for t in result.targets),
         ],

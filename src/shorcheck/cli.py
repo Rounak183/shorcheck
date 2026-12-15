@@ -4,6 +4,7 @@ shorcheck scan cloudflare.com google.com:8443 --ssh github.com:22 --format md --
 shorcheck code ./my-service https://github.com/org/repo --owner payments --format json
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 shorcheck code . --format cbom --out cbom.json
+shorcheck gcp --project my-project --format md --out gcp.md
 """
 
 from __future__ import annotations
@@ -79,6 +80,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with status 1 if a finding of this severity or worse is found "
         "(critical, high, medium, low; test code counts only with --include-tests)",
     )
+
+    g = sub.add_parser(
+        "gcp",
+        help="read the crypto configuration of Google Cloud projects (read-only)",
+        description="Inventory load balancer SSL policies, certificates, Cloud SQL TLS, "
+        "Cloud KMS keys and service-account keys. Read-only: only GET API calls. "
+        "Credentials: Application Default Credentials (pip install shorcheck[gcp]) or "
+        "the gcloud CLI.",
+    )
+    g.add_argument(
+        "--project",
+        action="append",
+        required=True,
+        metavar="PROJECT_ID",
+        help="project to scan (repeatable)",
+    )
+    g.add_argument("--owner", help="team that owns these projects (recorded on every item)")
+    g.add_argument(
+        "--only",
+        action="append",
+        metavar="COLLECTOR",
+        choices=[
+            "load-balancers",
+            "certificate-manager",
+            "cloud-sql",
+            "cloud-kms",
+            "service-account-keys",
+        ],
+        help="run only this collector (repeatable)",
+    )
+    g.add_argument("--format", choices=["md", "json", "cbom"], default="md", help="report format")
+    g.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
+    g.add_argument(
+        "--fail-on",
+        choices=[s.value for s in Severity if s != Severity.INFO],
+        metavar="SEVERITY",
+        help="exit with status 1 if a finding of this severity or worse is found",
+    )
     return parser
 
 
@@ -117,6 +156,23 @@ def main(argv: list[str] | None = None) -> int:
         else:
             text = render_markdown(result)
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
+    elif args.command == "gcp":
+        from .gcp import scan_gcp
+
+        result = scan_gcp(args.project, owner=args.owner, only=args.only)
+        if args.format == "json":
+            text = render_json(result)
+        elif args.format == "cbom":
+            text = render_cbom(result)
+        else:
+            text = render_markdown(result)
+        _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
+        if result.environment.get("errors"):
+            for proj, err in result.environment["errors"].items():
+                print(f"could not scan {proj}: {err}", file=sys.stderr)
+            return 2
+        if args.fail_on and _failing(result.findings, args.fail_on, include_tests=True):
+            return 1
     elif args.command == "code":
         result = scan_code(args.sources, owner=args.owner, include_tests=args.include_tests)
         if args.format == "json":
@@ -134,21 +190,24 @@ def main(argv: list[str] | None = None) -> int:
             for src, err in result.environment["errors"].items():
                 print(f"could not scan {src}: {err}", file=sys.stderr)
             return 2
-        if args.fail_on:
-            limit = Severity(args.fail_on).rank
-            failing = [
-                f
-                for f in result.findings
-                if f.severity.rank <= limit
-                and (args.include_tests or not f.properties.get("test_code"))
-            ]
-            if failing:
-                print(
-                    f"shorcheck: {len(failing)} finding(s) at severity {args.fail_on} or worse",
-                    file=sys.stderr,
-                )
-                return 1
+        if args.fail_on and _failing(result.findings, args.fail_on, args.include_tests):
+            return 1
     return 0
+
+
+def _failing(findings, fail_on: str, include_tests: bool) -> bool:
+    limit = Severity(fail_on).rank
+    failing = [
+        f
+        for f in findings
+        if f.severity.rank <= limit and (include_tests or not f.properties.get("test_code"))
+    ]
+    if failing:
+        print(
+            f"shorcheck: {len(failing)} finding(s) at severity {fail_on} or worse",
+            file=sys.stderr,
+        )
+    return bool(failing)
 
 
 if __name__ == "__main__":

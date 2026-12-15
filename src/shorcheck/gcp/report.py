@@ -1,0 +1,208 @@
+"""Markdown report for Google Cloud scans."""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from ..model import AssetType, ScanResult, Severity
+
+
+def _cell(text: object) -> str:
+    return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
+def _row(add, cells) -> None:
+    add("| " + " | ".join(_cell(c) for c in cells) + " |")
+
+
+def render_gcp_markdown(result: ScanResult) -> str:
+    lines: list[str] = []
+    add = lines.append
+    assets = {a.id: a for a in result.assets}
+    sev = Counter(f.severity for f in result.findings)
+
+    add("# shorcheck Google Cloud report")
+    add("")
+    add("Post-quantum cryptography inventory of Google Cloud configuration.")
+    add("")
+    add(f"- Tool: shorcheck {result.version}")
+    add(f"- Scan window: {result.started_at} to {result.finished_at}")
+    add(f"- Projects: {', '.join(t.removeprefix('gcp://') for t in result.targets)}")
+    add(
+        f"- Credentials: {result.environment.get('credentials')}; "
+        f"{result.environment.get('api_calls')} read-only API calls"
+    )
+    add("- Findings: " + ", ".join(f"{sev.get(s, 0)} {s.value}" for s in Severity))
+    add("")
+    for proj, err in result.environment.get("errors", {}).items():
+        add(f"**Could not scan** `{proj}`: {err}")
+        add("")
+
+    add("## Coverage")
+    add("")
+    add("| Project | Collector | Status | Resources | Note |")
+    add("|---|---|---|---|---|")
+    for a in result.assets:
+        if a.type != AssetType.CLOUD_PROJECT:
+            continue
+        for name, st in a.properties.get("collectors", {}).items():
+            note = st.get("note") or ("" if st.get("status") == "ok" else st.get("message", ""))
+            _row(
+                add,
+                [a.properties["project"], name, st.get("status"), st.get("resources", ""), note],
+            )
+    add("")
+
+    frontends = [a for a in result.assets if a.type == AssetType.LB_FRONTEND]
+    if frontends:
+        add("## Load balancer frontends")
+        add("")
+        add("| Frontend | Scheme | SSL policy | Profile / min TLS | Certificates | Probe |")
+        add("|---|---|---|---|---|---|")
+        for fe in frontends:
+            pol = assets.get(fe.properties.get("ssl_policy", ""))
+            certs = [assets[c] for c in fe.properties.get("certificates", []) if c in assets]
+            cert_txt = "; ".join(
+                f"{c.name} ({c.crypto_uses[0].algorithm} {c.crypto_uses[0].key_size}, "
+                f"until {c.properties.get('not_after', '')[:10]})"
+                for c in certs
+            ) or ("certificate map" if fe.properties.get("certificate_map") else "")
+            _row(
+                add,
+                [
+                    fe.name,
+                    fe.properties.get("scheme"),
+                    pol.name if pol else "?",
+                    f"{pol.properties.get('profile')} / {pol.properties.get('min_tls_version')}"
+                    if pol
+                    else "",
+                    cert_txt,
+                    f"`{fe.properties['probe']}`" if fe.properties.get("probe") else "internal",
+                ],
+            )
+        add("")
+        add(
+            "The SSL policy does not show whether post-quantum key exchange is negotiated; "
+            "run the probe commands to check it on the live frontends."
+        )
+        add("")
+
+    add("## Findings")
+    add("")
+    if not result.findings:
+        add("No findings.")
+        add("")
+    else:
+        add("| # | Severity | Quantum risk | Rule | Resource | Finding | Owner |")
+        add("|---|---|---|---|---|---|---|")
+        for i, f in enumerate(result.findings, 1):
+            a = assets.get(f.asset_id)
+            _row(
+                add,
+                [
+                    i,
+                    f.severity.value,
+                    f.quantum_risk.value,
+                    f.rule_id,
+                    a.name if a else f.asset_id,
+                    f.title,
+                    f.owner.name,
+                ],
+            )
+        add("")
+        add("### Details")
+        add("")
+        for i, f in enumerate(result.findings, 1):
+            add(
+                f"**{i}. {f.title}** ({f.rule_id}, {f.severity.value}, quantum risk "
+                f"{f.quantum_risk.value})"
+            )
+            add("")
+            add(f.description)
+            add("")
+            add(f"*What to do:* {f.recommendation}")
+            add("")
+            cmds = list(dict.fromkeys(e.command for e in f.evidence if e.command))
+            for cmd in cmds[:3]:
+                add(f"- Check: `{cmd}`")
+            if cmds:
+                add("")
+
+    certs = [a for a in result.assets if a.type == AssetType.CERTIFICATE]
+    if certs:
+        add("## Certificates")
+        add("")
+        add("| Certificate | Source | Key | Signature | Expires | Managed by | Used by |")
+        add("|---|---|---|---|---|---|---|")
+        for c in certs:
+            key, sig = c.crypto_uses[0], c.crypto_uses[1]
+            curve = key.parameters.get("curve")
+            _row(
+                add,
+                [
+                    c.name,
+                    f"{c.properties.get('source')}: {c.properties.get('resource')}",
+                    f"{key.algorithm} {curve or key.key_size}",
+                    sig.algorithm,
+                    c.properties.get("not_after", "")[:10],
+                    c.properties.get("managed_by"),
+                    ", ".join(c.properties.get("used_by", [])[:3]),
+                ],
+            )
+        add("")
+
+    keys = [a for a in result.assets if a.type == AssetType.KEY]
+    if keys:
+        add("## Keys")
+        add("")
+        add("| Key | Kind | Algorithm | Quantum risk | Details |")
+        add("|---|---|---|---|---|")
+        for k in keys:
+            use = k.crypto_uses[0]
+            if k.properties.get("kind") == "cloud-kms":
+                rot = k.properties.get("rotation_days")
+                details = (
+                    f"{k.properties.get('kms_purpose')}, {k.properties.get('protection_level')}, "
+                    f"rotation {f'{int(rot)} days' if rot else 'none'}"
+                )
+            else:
+                details = f"{k.properties.get('age_days')} days old" + (
+                    ", disabled" if k.properties.get("disabled") else ""
+                )
+            _row(
+                add,
+                [
+                    k.name,
+                    k.properties.get("kind"),
+                    use.parameters.get("kms_algorithm")
+                    or use.parameters.get("key_algorithm")
+                    or use.algorithm,
+                    use.quantum_risk.value,
+                    details,
+                ],
+            )
+        add("")
+
+    dbs = [a for a in result.assets if a.type == AssetType.DATABASE]
+    if dbs:
+        add("## Databases")
+        add("")
+        add("| Instance | SSL mode | Public IP | Server CA |")
+        add("|---|---|---|---|")
+        for d in dbs:
+            ca = assets.get(d.properties.get("server_ca", ""))
+            ca_txt = (
+                f"{ca.crypto_uses[0].algorithm} {ca.crypto_uses[0].key_size}, until "
+                f"{ca.properties.get('not_after', '')[:10]}"
+                if ca
+                else ""
+            )
+            _row(add, [d.name, d.properties.get("ssl_mode"), d.properties.get("public_ip"), ca_txt])
+        add("")
+
+    add("## Limitations")
+    add("")
+    for item in result.environment.get("limitations", []):
+        add(f"- {item}")
+    add("")
+    return "\n".join(lines)

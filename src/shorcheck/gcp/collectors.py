@@ -1,0 +1,707 @@
+"""Collectors: read one Google Cloud project's crypto configuration into inventory assets.
+
+Each collector lists one kind of resource with read-only API calls and returns
+assets. A collector that cannot run (API not enabled, no permission) does not
+stop the others: its status is recorded on the project asset as evidence.
+
+Only metadata is recorded: policy settings, algorithm names, key sizes, dates and
+resource names. Certificates are parsed for their public metadata; no private
+key, key material or secret is ever requested.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from ..model import Asset, AssetType, CryptoUse, Evidence, Owner, Purpose, QuantumRisk, utc_now
+from .client import ApiError, GcpClient
+
+COMPUTE = "https://compute.googleapis.com/compute/v1"
+CERTMGR = "https://certificatemanager.googleapis.com/v1"
+SQLADMIN = "https://sqladmin.googleapis.com/v1"
+KMS = "https://cloudkms.googleapis.com/v1"
+IAM = "https://iam.googleapis.com/v1"
+
+# The read-only permissions the collectors need (also in the custom-role file).
+PERMISSIONS = [
+    "compute.sslPolicies.list",
+    "compute.regionSslPolicies.list",
+    "compute.targetHttpsProxies.list",
+    "compute.regionTargetHttpsProxies.list",
+    "compute.targetSslProxies.list",
+    "compute.forwardingRules.list",
+    "compute.globalForwardingRules.list",
+    "compute.sslCertificates.list",
+    "compute.regionSslCertificates.list",
+    "certificatemanager.locations.list",
+    "certificatemanager.certs.list",
+    "cloudsql.instances.list",
+    "cloudkms.locations.list",
+    "cloudkms.keyRings.list",
+    "cloudkms.cryptoKeys.list",
+    "iam.serviceAccounts.list",
+    "iam.serviceAccountKeys.list",
+]
+
+# What Google documents for the COMPATIBLE profile, which is also what a load
+# balancer uses when no SSL policy is attached: TLS 1.0 and up, including RSA key
+# exchange and 3DES suites.
+DEFAULT_POLICY_NOTE = (
+    "No SSL policy attached: Google Cloud applies its default policy (COMPATIBLE "
+    "profile, minimum TLS 1.0), which allows RSA key exchange and 3DES suites."
+)
+
+
+@dataclass
+class Context:
+    client: GcpClient
+    project: str
+    owner: Owner
+    ts: str = field(default_factory=utc_now)
+    assets: list[Asset] = field(default_factory=list)
+    status: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # resource URL / name -> asset id, to link frontends to policies and certificates
+    index: dict[str, str] = field(default_factory=dict)
+
+    def pid(self, kind: str, name: str) -> str:
+        return f"gcp:{self.project}:{kind}:{name}"
+
+    def evidence(self, method: str, target: str, result: dict[str, Any], command: str) -> Evidence:
+        return Evidence(
+            method=method, target=target, timestamp=self.ts, result=result, command=command
+        )
+
+
+def _short(url: str) -> str:
+    """``https://.../projects/p/regions/r/sslPolicies/x`` -> ``regions/r/sslPolicies/x``."""
+    m = re.search(r"/projects/[^/]+/(.+)$", url or "")
+    return m.group(1) if m else (url or "")
+
+
+def _scope_suffix(url: str) -> str:
+    m = re.search(r"/regions/([^/]+)/", url or "")
+    return f" ({m.group(1)})" if m else ""
+
+
+def _pem_to_der(pem: str) -> bytes | None:
+    m = re.search(r"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", pem or "", re.S)
+    if not m:
+        return None
+    try:
+        return base64.b64decode("".join(m.group(1).split()))
+    except ValueError:
+        return None
+
+
+def certificate_asset(
+    ctx: Context, asset_id: str, pem: str, ev: Evidence, extra: dict[str, Any]
+) -> Asset | None:
+    """A CERTIFICATE asset (same shape as the endpoint scanner's) from a PEM chain."""
+    from ..probes.tls import describe_certificate
+
+    der = _pem_to_der(pem)
+    if not der:
+        return None
+    try:
+        cert = describe_certificate(der)
+    except Exception:  # unparseable certificate: skip it, the status says why
+        return None
+    ev.result["certificate"] = {
+        k: cert[k]
+        for k in (
+            "subject",
+            "issuer",
+            "not_after",
+            "public_key_type",
+            "public_key_size",
+            "public_key_params",
+            "signature_algorithm",
+            "san_dns_count",
+            "sha256_fingerprint",
+        )
+    }
+    asset = Asset(
+        id=asset_id,
+        type=AssetType.CERTIFICATE,
+        name=cert["subject"] or extra.get("resource", asset_id),
+        owner=ctx.owner,
+        evidence=[ev],
+        properties={
+            "issuer": cert["issuer"],
+            "not_after": cert["not_after"],
+            "verified": None,  # not checked against a trust store: we read config, not traffic
+            **extra,
+        },
+    )
+    asset.crypto_uses = [
+        CryptoUse(
+            algorithm=cert["public_key_type"],
+            purpose=Purpose.CERTIFICATE,
+            protocol="X.509",
+            key_size=cert["public_key_size"],
+            parameters=cert["public_key_params"],
+            quantum_risk=QuantumRisk.MEDIUM,
+            evidence=[ev],
+        ),
+        CryptoUse(
+            algorithm=cert["signature_algorithm"],
+            purpose=Purpose.SIGNATURE,
+            protocol="X.509",
+            quantum_risk=QuantumRisk.MEDIUM,
+            evidence=[ev],
+        ),
+    ]
+    return asset
+
+
+# --------------------------------------------------------------------------- SSL policies
+
+
+_TLS_RANK = {"TLS_1_0": 0, "TLS_1_1": 1, "TLS_1_2": 2, "TLS_1_3": 3}
+
+
+def _policy_asset(
+    ctx: Context, asset_id: str, name: str, policy: dict[str, Any], ev: Evidence, default: bool
+) -> Asset:
+    min_tls = policy.get("minTlsVersion", "TLS_1_0")
+    profile = policy.get("profile", "COMPATIBLE")
+    features = policy.get("enabledFeatures") or policy.get("customFeatures") or []
+    rsa_kex = [f for f in features if f.startswith("TLS_RSA_")]
+    tdes = [f for f in features if "3DES" in f]
+    if default or (not features and profile == "COMPATIBLE"):
+        # Profile semantics from the documentation when the API gives no feature list.
+        rsa_kex = rsa_kex or ["TLS_RSA_WITH_AES_128_GCM_SHA256 (and other TLS_RSA_ suites)"]
+        tdes = tdes or ["TLS_RSA_WITH_3DES_EDE_CBC_SHA"]
+    asset = Asset(
+        id=asset_id,
+        type=AssetType.TLS_POLICY,
+        name=name,
+        owner=ctx.owner,
+        evidence=[ev],
+        properties={
+            "project": ctx.project,
+            "profile": profile,
+            "min_tls_version": min_tls,
+            "enabled_features": features,
+            "rsa_key_exchange_suites": rsa_kex,
+            "triple_des_suites": tdes,
+            "implicit_default": default,
+            "used_by": [],
+        },
+    )
+    asset.crypto_uses.append(
+        CryptoUse(
+            algorithm=min_tls.replace("TLS_", "TLS ").replace("_", "."),
+            purpose=Purpose.PROTOCOL,
+            protocol="TLS",
+            parameters={"role": "minimum version", "profile": profile},
+            quantum_risk=QuantumRisk.HIGH if _TLS_RANK.get(min_tls, 2) < 2 else QuantumRisk.LOW,
+            evidence=[ev],
+        )
+    )
+    if rsa_kex:
+        asset.crypto_uses.append(
+            CryptoUse(
+                algorithm="RSA key transport",
+                purpose=Purpose.KEY_EXCHANGE,
+                protocol="TLSv1.2",
+                parameters={"suites": rsa_kex},
+                quantum_risk=QuantumRisk.HIGH,
+                evidence=[ev],
+            )
+        )
+    if tdes:
+        asset.crypto_uses.append(
+            CryptoUse(
+                algorithm="3DES",
+                purpose=Purpose.SYMMETRIC,
+                protocol="TLS",
+                key_size=112,
+                parameters={"suites": tdes},
+                quantum_risk=QuantumRisk.LOW,
+                evidence=[ev],
+            )
+        )
+    return asset
+
+
+def collect_load_balancers(ctx: Context) -> int:
+    """SSL policies, target HTTPS/SSL proxies, forwarding rules and their certificates."""
+    c, p = ctx.client, ctx.project
+    n = 0
+    policies: dict[str, Asset] = {}
+    for _scope, pol in c.aggregated(
+        f"{COMPUTE}/projects/{p}/aggregated/sslPolicies", "sslPolicies"
+    ):
+        url = pol.get("selfLink", "")
+        name = pol["name"] + _scope_suffix(url)
+        ev = ctx.evidence(
+            "gcp:compute.sslPolicies.aggregatedList",
+            _short(url),
+            {
+                "status": "ok",
+                "profile": pol.get("profile"),
+                "minTlsVersion": pol.get("minTlsVersion"),
+                "enabledFeatures": pol.get("enabledFeatures", []),
+                "customFeatures": pol.get("customFeatures", []),
+            },
+            f"gcloud compute ssl-policies describe {pol['name']} --project {p} --format=json",
+        )
+        asset = _policy_asset(ctx, ctx.pid("sslPolicy", _short(url)), name, pol, ev, False)
+        policies[url] = asset
+        ctx.index[url] = asset.id
+        n += 1
+
+    certs: dict[str, Asset | None] = {}
+    for _scope, cert in c.aggregated(
+        f"{COMPUTE}/projects/{p}/aggregated/sslCertificates", "sslCertificates"
+    ):
+        url = cert.get("selfLink", "")
+        ev = ctx.evidence(
+            "gcp:compute.sslCertificates.aggregatedList",
+            _short(url),
+            {
+                "status": "ok",
+                "type": cert.get("type"),
+                "expireTime": cert.get("expireTime"),
+                "domains": (cert.get("managed") or {}).get("domains")
+                or cert.get("subjectAlternativeNames", [])[:10],
+                "managed_status": (cert.get("managed") or {}).get("status"),
+            },
+            f"gcloud compute ssl-certificates describe {cert['name']} --project {p} --format=json",
+        )
+        asset = certificate_asset(
+            ctx,
+            ctx.pid("sslCertificate", _short(url)),
+            cert.get("certificate", ""),
+            ev,
+            {
+                "project": p,
+                "resource": cert["name"] + _scope_suffix(url),
+                "source": "compute ssl certificate",
+                "managed_by": "Google (managed)" if cert.get("type") == "MANAGED" else "you",
+                "used_by": [],
+            },
+        )
+        certs[url] = asset
+        if asset:
+            ctx.index[url] = asset.id
+            ctx.assets.append(asset)
+            n += 1
+
+    proxies: dict[str, dict[str, Any]] = {}
+    for _scope, px in c.aggregated(
+        f"{COMPUTE}/projects/{p}/aggregated/targetHttpsProxies", "targetHttpsProxies"
+    ):
+        proxies[px["selfLink"]] = {**px, "_kind": "HTTPS"}
+    for px in c.list_all(f"{COMPUTE}/projects/{p}/global/targetSslProxies", "items"):
+        proxies[px["selfLink"]] = {**px, "_kind": "SSL"}
+
+    default_policy: Asset | None = None
+    for _scope, fr in c.aggregated(
+        f"{COMPUTE}/projects/{p}/aggregated/forwardingRules", "forwardingRules"
+    ):
+        px = proxies.get(fr.get("target", ""))
+        if not px:
+            continue  # not a TLS-terminating load balancer
+        port = fr.get("portRange", "").split("-")[0] or "443"
+        ip = fr.get("IPAddress", "")
+        scheme = fr.get("loadBalancingScheme", "")
+        policy_url = px.get("sslPolicy", "")
+        if policy_url and policy_url in policies:
+            policy = policies[policy_url]
+        else:
+            if default_policy is None:
+                ev = ctx.evidence(
+                    "gcp:compute.targetHttpsProxies.aggregatedList",
+                    f"projects/{p}",
+                    {"status": "ok", "note": DEFAULT_POLICY_NOTE},
+                    f"gcloud compute target-https-proxies list --project {p} "
+                    "--format='table(name,sslPolicy)'",
+                )
+                default_policy = _policy_asset(
+                    ctx,
+                    ctx.pid("sslPolicy", "(google-default)"),
+                    "Google Cloud default SSL policy (none attached)",
+                    {"profile": "COMPATIBLE", "minTlsVersion": "TLS_1_0"},
+                    ev,
+                    True,
+                )
+            policy = default_policy
+        ev = ctx.evidence(
+            "gcp:compute.forwardingRules.aggregatedList",
+            _short(fr.get("selfLink", "")),
+            {
+                "status": "ok",
+                "IPAddress": ip,
+                "portRange": fr.get("portRange"),
+                "loadBalancingScheme": scheme,
+                "target": _short(px["selfLink"]),
+                "sslPolicy": _short(policy_url) or None,
+                "sslCertificates": [_short(u) for u in px.get("sslCertificates", [])],
+                "certificateMap": px.get("certificateMap"),
+            },
+            f"gcloud compute forwarding-rules describe {fr['name']} --project {p} --format=json",
+        )
+        fe = Asset(
+            id=ctx.pid("frontend", _short(fr.get("selfLink", fr["name"]))),
+            type=AssetType.LB_FRONTEND,
+            name=f"{fr['name']}{_scope_suffix(fr.get('selfLink', ''))} {ip}:{port}",
+            owner=ctx.owner,
+            evidence=[ev],
+            properties={
+                "project": p,
+                "ip": ip,
+                "port": port,
+                "scheme": scheme,
+                "proxy": f"{px['_kind']} proxy {px['name']}",
+                "ssl_policy": policy.id,
+                "certificates": [],
+                "certificate_map": px.get("certificateMap"),
+                **(
+                    {"probe": f"shorcheck scan {ip}:{port}"}
+                    if scheme.startswith("EXTERNAL") and ip
+                    else {}
+                ),
+            },
+        )
+        policy.properties["used_by"].append(fe.name)
+        for cu in px.get("sslCertificates", []):
+            ca = certs.get(cu)
+            if ca:
+                fe.properties["certificates"].append(ca.id)
+                ca.properties["used_by"].append(fe.name)
+        ctx.assets.append(fe)
+        n += 1
+
+    ctx.assets.extend(policies.values())
+    if default_policy:
+        ctx.assets.append(default_policy)
+    return n
+
+
+# --------------------------------------------------------------------------- Certificate Manager
+
+
+def collect_certificate_manager(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    locations = c.list_all(f"{CERTMGR}/projects/{p}/locations", "locations")
+    for loc in locations:
+        lid = loc.get("locationId") or loc.get("name", "").rsplit("/", 1)[-1]
+        for cert in c.list_all(
+            f"{CERTMGR}/projects/{p}/locations/{lid}/certificates", "certificates"
+        ):
+            short = cert["name"].split("/locations/", 1)[-1]
+            ev = ctx.evidence(
+                "gcp:certificatemanager.certificates.list",
+                cert["name"],
+                {
+                    "status": "ok",
+                    "managed": "managed" in cert,
+                    "expireTime": cert.get("expireTime"),
+                    "sanDnsnames": cert.get("sanDnsnames", [])[:10],
+                    "scope": cert.get("scope", "DEFAULT"),
+                },
+                f"gcloud certificate-manager certificates describe {short.rsplit('/', 1)[-1]} "
+                f"--location {lid} --project {p} --format=json",
+            )
+            asset = certificate_asset(
+                ctx,
+                ctx.pid("certificate", short),
+                cert.get("pemCertificate", ""),
+                ev,
+                {
+                    "project": p,
+                    "resource": short,
+                    "source": "Certificate Manager",
+                    "managed_by": "Google (managed)" if "managed" in cert else "you",
+                    "used_by": [],
+                },
+            )
+            if asset:
+                ctx.assets.append(asset)
+                n += 1
+    return n
+
+
+# --------------------------------------------------------------------------- Cloud SQL
+
+
+def collect_cloud_sql(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    for inst in c.list_all(f"{SQLADMIN}/projects/{p}/instances", "items"):
+        ipc = (inst.get("settings") or {}).get("ipConfiguration") or {}
+        ssl_mode = ipc.get("sslMode") or (
+            "ENCRYPTED_ONLY" if ipc.get("requireSsl") else "ALLOW_UNENCRYPTED_AND_ENCRYPTED"
+        )
+        ev = ctx.evidence(
+            "gcp:sqladmin.instances.list",
+            f"projects/{p}/instances/{inst['name']}",
+            {
+                "status": "ok",
+                "databaseVersion": inst.get("databaseVersion"),
+                "sslMode": ipc.get("sslMode"),
+                "requireSsl": ipc.get("requireSsl"),
+                "ipv4Enabled": ipc.get("ipv4Enabled"),
+                "privateNetwork": bool(ipc.get("privateNetwork")),
+                "serverCaMode": ipc.get("serverCaMode"),
+            },
+            f"gcloud sql instances describe {inst['name']} --project {p} "
+            "--format='json(databaseVersion,settings.ipConfiguration,serverCaCert.expirationTime)'",
+        )
+        db = Asset(
+            id=ctx.pid("sql", inst["name"]),
+            type=AssetType.DATABASE,
+            name=f"Cloud SQL {inst['name']} ({inst.get('databaseVersion', '?')})",
+            owner=ctx.owner,
+            evidence=[ev],
+            properties={
+                "project": p,
+                "ssl_mode": ssl_mode,
+                "public_ip": bool(ipc.get("ipv4Enabled")),
+                "region": inst.get("region"),
+            },
+        )
+        db.crypto_uses.append(
+            CryptoUse(
+                algorithm="TLS",
+                purpose=Purpose.PROTOCOL,
+                protocol="TLS",
+                parameters={"ssl_mode": ssl_mode},
+                quantum_risk=QuantumRisk.HIGH,  # classical TLS key exchange to the database
+                evidence=[ev],
+            )
+        )
+        ca = (inst.get("serverCaCert") or {}).get("cert")
+        if ca:
+            ca_ev = ctx.evidence(
+                "gcp:sqladmin.instances.list",
+                f"projects/{p}/instances/{inst['name']}/serverCaCert",
+                {"status": "ok", "expirationTime": inst["serverCaCert"].get("expirationTime")},
+                f"gcloud sql instances describe {inst['name']} --project {p} "
+                "--format='value(serverCaCert.cert)' | openssl x509 -noout -text",
+            )
+            ca_asset = certificate_asset(
+                ctx,
+                ctx.pid("sql-server-ca", inst["name"]),
+                ca,
+                ca_ev,
+                {
+                    "project": p,
+                    "resource": f"{inst['name']} server CA",
+                    "source": "Cloud SQL server CA",
+                    "managed_by": "Google (managed)",
+                    "used_by": [db.name],
+                },
+            )
+            if ca_asset:
+                db.properties["server_ca"] = ca_asset.id
+                ctx.assets.append(ca_asset)
+        ctx.assets.append(db)
+        n += 1
+    return n
+
+
+# --------------------------------------------------------------------------- Cloud KMS
+
+# KMS algorithm -> (display, purpose, key size, quantum risk)
+_KMS_PQ = re.compile(r"ML_DSA|SLH_DSA|ML_KEM|KEM_XWING|PQ_", re.I)
+
+
+def kms_algorithm(alg: str) -> tuple[str, Purpose, int | None, QuantumRisk]:
+    a = alg.upper()
+    if _KMS_PQ.search(a):
+        purpose = Purpose.KEY_EXCHANGE if ("KEM" in a or "XWING" in a) else Purpose.SIGNATURE
+        return alg, purpose, None, QuantumRisk.NONE
+    m = re.match(r"RSA_(SIGN|DECRYPT)_\w*?_(\d{4})", a)
+    if m:
+        kind, bits = m.groups()
+        if kind == "DECRYPT":
+            return f"RSA-{bits} decryption", Purpose.KEY_EXCHANGE, int(bits), QuantumRisk.HIGH
+        return f"RSA-{bits} signing", Purpose.SIGNATURE, int(bits), QuantumRisk.MEDIUM
+    m = re.match(r"EC_SIGN_(P256|P384|SECP256K1)", a)
+    if m:
+        size = {"P256": 256, "P384": 384, "SECP256K1": 256}[m.group(1)]
+        return f"ECDSA {m.group(1)} signing", Purpose.SIGNATURE, size, QuantumRisk.MEDIUM
+    if a.startswith("EC_SIGN_ED25519"):
+        return "Ed25519 signing", Purpose.SIGNATURE, 256, QuantumRisk.MEDIUM
+    if a == "GOOGLE_SYMMETRIC_ENCRYPTION":
+        return "AES-256-GCM", Purpose.SYMMETRIC, 256, QuantumRisk.LOW
+    m = re.match(r"AES_(128|256)_(GCM|CBC|CTR)", a)
+    if m:
+        return f"AES-{m.group(1)}-{m.group(2)}", Purpose.SYMMETRIC, int(m.group(1)), QuantumRisk.LOW
+    m = re.match(r"HMAC_SHA(1|224|256|384|512)", a)
+    if m:
+        return f"HMAC-SHA{m.group(1)}", Purpose.HASH, None, QuantumRisk.LOW
+    return alg, Purpose.SYMMETRIC, None, QuantumRisk.LOW
+
+
+def _duration_days(text: str | None) -> float | None:
+    """KMS durations look like ``7776000s``."""
+    if not text or not text.endswith("s"):
+        return None
+    try:
+        return float(text[:-1]) / 86400
+    except ValueError:
+        return None
+
+
+def collect_kms(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    for loc in c.list_all(f"{KMS}/projects/{p}/locations", "locations"):
+        lid = loc.get("locationId") or loc.get("name", "").rsplit("/", 1)[-1]
+        for ring in c.list_all(f"{KMS}/projects/{p}/locations/{lid}/keyRings", "keyRings"):
+            for key in c.list_all(f"{KMS}/{ring['name']}/cryptoKeys", "cryptoKeys"):
+                tmpl = key.get("versionTemplate") or {}
+                alg = tmpl.get("algorithm") or (key.get("primary") or {}).get("algorithm", "?")
+                label, purpose, size, risk = kms_algorithm(alg)
+                short = key["name"].split("/locations/", 1)[-1]
+                ev = ctx.evidence(
+                    "gcp:cloudkms.cryptoKeys.list",
+                    key["name"],
+                    {
+                        "status": "ok",
+                        "purpose": key.get("purpose"),
+                        "algorithm": alg,
+                        "protectionLevel": tmpl.get("protectionLevel"),
+                        "rotationPeriod": key.get("rotationPeriod"),
+                        "primaryState": (key.get("primary") or {}).get("state"),
+                    },
+                    f"gcloud kms keys describe {key['name']} --format=json",
+                )
+                asset = Asset(
+                    id=ctx.pid("kms", short),
+                    type=AssetType.KEY,
+                    name=f"KMS key {short}",
+                    owner=ctx.owner,
+                    evidence=[ev],
+                    properties={
+                        "project": p,
+                        "kind": "cloud-kms",
+                        "kms_purpose": key.get("purpose"),
+                        "kms_algorithm": alg,
+                        "protection_level": tmpl.get("protectionLevel"),
+                        "rotation_days": _duration_days(key.get("rotationPeriod")),
+                        "primary_state": (key.get("primary") or {}).get("state"),
+                    },
+                    crypto_uses=[
+                        CryptoUse(
+                            algorithm=label,
+                            purpose=purpose,
+                            protocol="Cloud KMS",
+                            key_size=size,
+                            parameters={"kms_algorithm": alg},
+                            quantum_risk=risk,
+                            evidence=[ev],
+                        )
+                    ],
+                )
+                ctx.assets.append(asset)
+                n += 1
+    return n
+
+
+# --------------------------------------------------------------------------- service-account keys
+
+
+def _age_days(ts: str | None, now: datetime | None = None) -> int | None:
+    if not ts:
+        return None
+    try:
+        t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return ((now or datetime.now(timezone.utc)) - t).days
+
+
+def collect_service_account_keys(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    for sa in c.list_all(f"{IAM}/projects/{p}/serviceAccounts", "accounts"):
+        keys = c.get(f"{IAM}/{sa['name']}/keys", {"keyTypes": "USER_MANAGED"}).get("keys", [])
+        for k in keys:
+            key_id = k["name"].rsplit("/", 1)[-1]
+            alg = k.get("keyAlgorithm", "")
+            m = re.search(r"RSA_(\d+)", alg)
+            size = int(m.group(1)) if m else None
+            age = _age_days(k.get("validAfterTime"))
+            ev = ctx.evidence(
+                "gcp:iam.serviceAccounts.keys.list",
+                f"{sa['email']} key {key_id[:8]}…",
+                {
+                    "status": "ok",
+                    "keyAlgorithm": alg,
+                    "keyOrigin": k.get("keyOrigin"),
+                    "keyType": k.get("keyType"),
+                    "validAfterTime": k.get("validAfterTime"),
+                    "validBeforeTime": k.get("validBeforeTime"),
+                    "disabled": bool(k.get("disabled")),
+                    "age_days": age,
+                },
+                f"gcloud iam service-accounts keys list --iam-account {sa['email']} "
+                "--managed-by user --format=json",
+            )
+            ctx.assets.append(
+                Asset(
+                    id=ctx.pid("sa-key", f"{sa['email']}/{key_id[:12]}"),
+                    type=AssetType.KEY,
+                    name=f"service-account key {key_id[:8]}… of {sa['email']}",
+                    owner=ctx.owner,
+                    evidence=[ev],
+                    properties={
+                        "project": p,
+                        "kind": "service-account-key",
+                        "service_account": sa["email"],
+                        "key_origin": k.get("keyOrigin"),
+                        "age_days": age,
+                        "disabled": bool(k.get("disabled")),
+                        "valid_before": k.get("validBeforeTime"),
+                    },
+                    crypto_uses=[
+                        CryptoUse(
+                            algorithm="RSA",
+                            purpose=Purpose.SIGNATURE,
+                            protocol="Google service-account key (JWT signing)",
+                            key_size=size,
+                            parameters={"key_algorithm": alg},
+                            quantum_risk=QuantumRisk.MEDIUM,
+                            evidence=[ev],
+                        )
+                    ],
+                )
+            )
+            n += 1
+    return n
+
+
+COLLECTORS: dict[str, tuple[Callable[[Context], int], str]] = {
+    "load-balancers": (collect_load_balancers, "compute.googleapis.com"),
+    "certificate-manager": (collect_certificate_manager, "certificatemanager.googleapis.com"),
+    "cloud-sql": (collect_cloud_sql, "sqladmin.googleapis.com"),
+    "cloud-kms": (collect_kms, "cloudkms.googleapis.com"),
+    "service-account-keys": (collect_service_account_keys, "iam.googleapis.com"),
+}
+
+
+def run_collectors(ctx: Context, only: list[str] | None = None) -> None:
+    for name, (fn, api) in COLLECTORS.items():
+        if only and name not in only:
+            continue
+        before = ctx.client.calls
+        try:
+            count = fn(ctx)
+            ctx.status[name] = {"status": "ok", "resources": count}
+        except ApiError as exc:
+            st = {"status": exc.kind, "http": exc.status, "message": exc.message, "api": api}
+            if exc.kind == "api-disabled":
+                st["note"] = f"{api} is not enabled in this project, so there is nothing to read"
+            ctx.status[name] = st
+        ctx.status[name]["api_calls"] = ctx.client.calls - before

@@ -42,6 +42,7 @@ __all__ = [
     "render_sarif",
     "scan_code",
     "scan_endpoints",
+    "scan_gcp",
     "summarize",
 ]
 
@@ -76,11 +77,26 @@ def scan_endpoints(
     return _scan(tls, ssh_targets, dns=dns, owner=owner, timeout=timeout)
 
 
+def scan_gcp(
+    projects: list[str], *, owner: str | None = None, only: list[str] | None = None
+) -> ScanResult:
+    """Read the crypto configuration of Google Cloud projects (read-only API calls).
+
+    Uses Application Default Credentials (``pip install shorcheck[gcp]``) or the
+    gcloud CLI. ``only`` limits the collectors, e.g. ``["cloud-kms"]``. A collector
+    whose API is disabled or not permitted is reported in the project asset's
+    ``properties["collectors"]`` instead of raising.
+    """
+    from .gcp import scan_gcp as _scan_gcp
+
+    return _scan_gcp(list(projects), owner=owner, only=only)
+
+
 def render_markdown(result: ScanResult) -> str:
     """Render a scan result as the Markdown report (code or endpoint layout)."""
     if result.environment.get("scan_type") == "code":
         return render_code_markdown(result)
-    return _render_endpoint_markdown(result)
+    return _render_endpoint_markdown(result)  # also handles gcp scans
 
 
 def summarize(result: ScanResult, *, include_tests: bool = False) -> dict:
