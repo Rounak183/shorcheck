@@ -1,0 +1,95 @@
+"""Stable Python API for using shorcheck from other tools.
+
+Everything here is a public, documented interface: other projects (CI jobs,
+agent pipelines) should import from ``shorcheck.api`` rather than from the
+internal modules, which may change between releases.
+
+    from shorcheck.api import scan_code, scan_endpoints, render_markdown
+
+    result = scan_code(["."])                 # a local folder or a public git URL
+    print(summarize(result))                  # counts by severity and quantum risk
+    open("crypto.md", "w").write(render_markdown(result))
+    open("crypto.json", "w").write(result.to_json())
+
+All scans are read-only: code scans never execute or install the scanned code,
+endpoint scans only send a hello and read the answer.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from .codescan import scan_code as _scan_code
+from .model import Asset, Finding, QuantumRisk, ScanResult, Severity
+from .report import render_code_markdown
+from .report import render_markdown as _render_endpoint_markdown
+from .scanner import parse_target
+from .scanner import scan as _scan
+
+__all__ = [
+    "Asset",
+    "Finding",
+    "QuantumRisk",
+    "ScanResult",
+    "Severity",
+    "render_markdown",
+    "scan_code",
+    "scan_endpoints",
+    "summarize",
+]
+
+
+def scan_code(
+    sources: list[str], *, owner: str | None = None, include_tests: bool = False
+) -> ScanResult:
+    """Scan local folders or public https git URLs for cryptography in code and config.
+
+    ``include_tests`` only changes the report's summary counts; test-code findings
+    are always returned, marked with ``finding.properties["test_code"] = True``.
+    Repositories that fail (for example a clone error) are listed in
+    ``result.environment["errors"]`` instead of raising.
+    """
+    return _scan_code(list(sources), owner=owner, include_tests=include_tests)
+
+
+def scan_endpoints(
+    targets: list[str],
+    *,
+    ssh: list[str] | None = None,
+    dns: bool = True,
+    owner: str | None = None,
+    timeout: float = 5.0,
+) -> ScanResult:
+    """Probe live endpoints: TLS (``host`` or ``host:port``), optional SSH, and DNSSEC.
+
+    Only probe systems you are authorised to test.
+    """
+    tls = [parse_target(t, 443) for t in targets]
+    ssh_targets = [parse_target(t, 22) for t in (ssh or [])]
+    return _scan(tls, ssh_targets, dns=dns, owner=owner, timeout=timeout)
+
+
+def render_markdown(result: ScanResult) -> str:
+    """Render a scan result as the Markdown report (code or endpoint layout)."""
+    if result.environment.get("scan_type") == "code":
+        return render_code_markdown(result)
+    return _render_endpoint_markdown(result)
+
+
+def summarize(result: ScanResult, *, include_tests: bool = False) -> dict:
+    """Counts a pipeline can act on: findings by severity, by quantum risk and by rule.
+
+    Test-code findings are left out unless ``include_tests`` is set.
+    """
+    counted = [f for f in result.findings if include_tests or not f.properties.get("test_code")]
+    return {
+        "tool": result.tool,
+        "version": result.version,
+        "findings": len(counted),
+        "by_severity": {s.value: sum(f.severity == s for f in counted) for s in Severity},
+        "by_quantum_risk": {
+            r.value: sum(f.quantum_risk == r for f in counted) for r in QuantumRisk
+        },
+        "by_rule": dict(Counter(f.rule_id for f in counted).most_common()),
+        "errors": result.environment.get("errors", {}),
+    }

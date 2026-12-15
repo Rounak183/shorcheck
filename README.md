@@ -41,8 +41,10 @@ those directly.
 ## Install
 
 ```bash
-pip install -e ".[dev]"     # from a checkout; Python >= 3.10
+pipx install shorcheck      # or: pip install shorcheck   (Python >= 3.10)
 ```
+
+From a checkout, for development: `pip install -e ".[dev]"`.
 
 This installs the `shorcheck` command. El Portero fans can type `portero` instead: it is the same command.
 
@@ -71,6 +73,22 @@ shorcheck code ./my-service --include-tests
 URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
 afterwards). It accepts `--owner`, `--format`, `--out`, and `--include-tests`
 (count findings in test code in the summary; they are always listed).
+
+## Use from Python
+
+Other tools (CI jobs, agent pipelines) can call shorcheck directly. Import from
+`shorcheck.api`: it is the stable interface; internal modules may change.
+
+```python
+from shorcheck.api import scan_code, scan_endpoints, summarize, render_markdown
+
+result = scan_code(["."])               # local folders or public https git URLs
+print(summarize(result))                # counts by severity, quantum risk and rule
+open("crypto.md", "w").write(render_markdown(result))
+open("crypto.json", "w").write(result.to_json())
+
+live = scan_endpoints(["example.com"], ssh=["github.com"])
+```
 
 ## What is checked
 
