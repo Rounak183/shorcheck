@@ -178,9 +178,36 @@ def cloudfront_origins(asset: Asset) -> list[Finding]:
     if asset.type != AssetType.LB_FRONTEND or asset.properties.get("service") != "cloudfront":
         return []
     out = []
+    origins = asset.properties.get("origins", [])
     plain = [
-        o for o in asset.properties.get("origins", []) if o.get("protocol_policy") == "http-only"
+        o
+        for o in origins
+        if o.get("protocol_policy") == "http-only" and ".s3-website" not in (o.get("domain") or "")
     ]
+    website = [
+        o
+        for o in origins
+        if o.get("protocol_policy") == "http-only" and ".s3-website" in (o.get("domain") or "")
+    ]
+    if website:
+        out.append(
+            _f(
+                asset,
+                rule_id="HYG-AWS-CF-ORIGIN-003",
+                title=f"CloudFront fetches from an S3 website endpoint over plain HTTP: "
+                f"{asset.name}",
+                severity=Severity.MEDIUM,
+                quantum_risk=QuantumRisk.NONE,
+                description="Origin "
+                + ", ".join(o["domain"] for o in website[:3])
+                + " is an S3 static website endpoint, which only speaks HTTP, so requests and "
+                "responses between CloudFront and S3 are not encrypted (and cannot be, with "
+                "this kind of origin). Viewers still get HTTPS.",
+                recommendation="Use the bucket's REST endpoint as an S3 origin with Origin "
+                "Access Control (HTTPS, bucket not public), and a CloudFront Function for "
+                "index documents or redirects; or accept it if the content is public anyway.",
+            )
+        )
     if plain:
         out.append(
             _f(

@@ -242,7 +242,7 @@ permitted in a region is listed under Coverage (status `partial`) and skipped.
 |---|---|---|
 | `load-balancers` | ALB and NLB HTTPS/TLS listeners, their security policy (protocols and cipher list from `DescribeSSLPolicies`) and certificates | `HYG-AWS-TLS-001` minimum TLS below 1.2, `PQC-AWS-TLS-002` RSA key exchange suites, `HYG-AWS-CIPHER-001` 3DES, `PQC-AWS-TLS-001` no post-quantum key exchange (policy without `-PQ-`) |
 | `classic-load-balancers` | Classic Load Balancer HTTPS/SSL listeners and their negotiation policy | the same TLS rules; Classic Load Balancers cannot offer post-quantum key exchange |
-| `cloudfront` | distributions: viewer security policy (or the default `*.cloudfront.net` certificate, TLS 1.0), certificate, custom origins | `HYG-AWS-TLS-001`, `HYG-AWS-CF-ORIGIN-001` plaintext to the origin, `HYG-AWS-CF-ORIGIN-002` TLS below 1.2 to the origin |
+| `cloudfront` | distributions: viewer security policy (or the default `*.cloudfront.net` certificate, TLS 1.0), certificate, custom origins | `HYG-AWS-TLS-001`, `HYG-AWS-CF-ORIGIN-001` plaintext to the origin, `HYG-AWS-CF-ORIGIN-002` TLS below 1.2 to the origin, `HYG-AWS-CF-ORIGIN-003` S3 website endpoint origin (HTTP only by design) |
 | `api-gateway` | REST and HTTP API custom domains: security policy, endpoint type, certificate | `HYG-AWS-TLS-001` (`TLS_1_0`), `PQC-AWS-TLS-001` (policies without `PQ`) |
 | `acm` | every ACM certificate (all key types): key and signature algorithm, expiry, type | shared certificate rules: `PQC-CERT-001`, `HYG-CERT-001` expiry, `HYG-CERT-003` small RSA |
 | `iam-server-certificates` | certificates uploaded to IAM (public certificate only) | shared certificate rules |
@@ -257,6 +257,16 @@ offer hybrid `X25519MLKEM768` only with the `...-PQ-2025-09` security policies
 API Gateway only with its `SecurityPolicy_*PQ*` policies. CloudFront offers it
 under every policy. The report lists a `shorcheck scan HOST:443` command for every
 public frontend so you can confirm it live.
+
+Regions that an organization SCP denies are listed as skipped, not as failures, and
+AWS error messages are stored without the caller's ARN (for SSO it contains the
+user's login).
+
+Tested read-only against a real development account (18 enabled regions, 7 of them
+denied by SCP; CloudFront, ACM, KMS, RDS and EC2 key pairs) in about 16 seconds.
+The configuration result for each public CloudFront frontend matched a live
+`shorcheck scan`: post-quantum key exchange on both, TLS 1.0 accepted only on the
+one that uses the default `*.cloudfront.net` certificate.
 
 ### Code and configuration (`shorcheck code`)
 

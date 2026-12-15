@@ -232,6 +232,7 @@ def frontend_asset(
     policy: Asset | None,
     cert_refs: list[str],
     ev: Evidence,
+    scheme: str | None = None,
     **extra: Any,
 ) -> Asset:
     fe = Asset(
@@ -245,7 +246,7 @@ def frontend_asset(
             service=service,
             host=host,
             port=port,
-            scheme="internet-facing" if public else "internal",
+            scheme=scheme or ("internet-facing" if public else "internal"),
             ssl_policy=policy.id if policy else None,
             certificate_refs=cert_refs,
             certificates=[],
@@ -551,6 +552,7 @@ def collect_cloudfront(ctx: Context, region: str) -> list[Asset]:
                 host=host,
                 port=443,
                 public=bool(d.get("Enabled", True)),
+                scheme=None if d.get("Enabled", True) else "disabled",
                 policy=policies[pname],
                 cert_refs=refs,
                 ev=ev,
@@ -1144,6 +1146,10 @@ def collect_ec2_key_pairs(ctx: Context, region: str) -> list[Asset]:
 
 Collector = Callable[[Context, str], list[Asset]]
 
+# Not failures: a region that is not enabled, or one the organization's SCPs deny
+# (nothing can be created there either).
+_SKIP_KINDS = ("region-disabled", "blocked-by-scp")
+
 # name -> (function, regional?)
 COLLECTORS: dict[str, tuple[Collector, bool]] = {
     "load-balancers": (collect_elbv2, True),
@@ -1182,20 +1188,23 @@ def run_collectors(ctx: Context, only: list[str] | None = None) -> list[Asset]:
         failed = {
             region: f"{r.kind}: {r.code} {r.message}".strip()
             for region, r in mine
-            if isinstance(r, ApiError) and r.kind != "region-disabled"
+            if isinstance(r, ApiError) and r.kind not in _SKIP_KINDS
         }
         skipped = [
-            region for region, r in mine if isinstance(r, ApiError) and r.kind == "region-disabled"
+            region for region, r in mine if isinstance(r, ApiError) and r.kind in _SKIP_KINDS
         ]
         found = [a for _, r in mine if not isinstance(r, ApiError) for a in r]
         assets += found
         ok_regions = len(mine) - len(failed) - len(skipped)
+        skip_kinds = {r.kind for _, r in mine if isinstance(r, ApiError) and r.kind in _SKIP_KINDS}
         if not failed:
-            status = "ok"
+            status = "ok" if ok_regions or not skipped else sorted(skip_kinds)[0]
         elif ok_regions:
             status = "partial"
         else:
-            kinds = {r.kind for _, r in mine if isinstance(r, ApiError)}
+            kinds = {
+                r.kind for _, r in mine if isinstance(r, ApiError) and r.kind not in _SKIP_KINDS
+            }
             status = kinds.pop() if len(kinds) == 1 else "error"
         st: dict[str, Any] = {
             "status": status,
@@ -1208,6 +1217,12 @@ def run_collectors(ctx: Context, only: list[str] | None = None) -> list[Asset]:
             st["message"] = f"{len(failed)} region(s) failed, e.g. {first[0]}: {first[1]}"
         if skipped:
             st["skipped_regions"] = skipped
+            why = (
+                "denied by an organization SCP"
+                if "blocked-by-scp" in skip_kinds
+                else "not enabled for the account"
+            )
+            st["note"] = f"{len(skipped)} region(s) skipped, {why}: {', '.join(skipped)}"
         ctx.status[name] = st
     return assets
 

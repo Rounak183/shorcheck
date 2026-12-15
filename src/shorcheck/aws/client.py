@@ -55,7 +55,10 @@ class CredentialsError(Exception):
     pass
 
 
-def classify(code: str) -> str:
+def classify(code: str, message: str = "") -> str:
+    if "service control polic" in message.lower():
+        # An organization SCP denies it, typically for whole regions that are off limits.
+        return "blocked-by-scp"
     if code in _DENIED or code.endswith("AccessDenied"):
         return "permission-denied"
     if code in _REGION_OFF:
@@ -146,7 +149,8 @@ class AwsClient:
         except ClientError as exc:
             err = exc.response.get("Error", {})
             code = str(err.get("Code", "Error"))
-            raise ApiError(code, classify(code), str(err.get("Message", ""))[:300], op) from None
+            msg = str(err.get("Message", ""))
+            raise ApiError(code, classify(code, msg), redact(msg)[:300], op) from None
         except (NoCredentialsError, NoRegionError) as exc:
             raise CredentialsError(str(exc)) from None
         except BotoCoreError as exc:
@@ -175,12 +179,21 @@ class AwsClient:
         except ClientError as exc:
             err = exc.response.get("Error", {})
             code = str(err.get("Code", "Error"))
-            raise ApiError(code, classify(code), str(err.get("Message", ""))[:300], op) from None
+            msg = str(err.get("Message", ""))
+            raise ApiError(code, classify(code, msg), redact(msg)[:300], op) from None
         except BotoCoreError as exc:
             name = type(exc).__name__
             if "Token" in name or "SSO" in name or "Credential" in name:
                 raise CredentialsError(f"{name}: {exc}") from None
             raise ApiError(name, "error", str(exc)[:300], op) from None
+
+
+_CALLER = re.compile(r"arn:aws[\w-]*:(?:sts|iam)::\d{12}:[\w-]+/\S+")
+
+
+def redact(message: str) -> str:
+    """Drop the caller's ARN from AWS error messages: for SSO it holds the user's login."""
+    return _CALLER.sub("the caller", message)
 
 
 def _dig_value(data: Any, dotted: str) -> Any:

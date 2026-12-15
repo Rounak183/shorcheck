@@ -705,3 +705,58 @@ def test_credentials_error_is_reported():
     res = scan_aws(client=Broken())
     assert res.environment["errors"] == {"default": "no credentials found"}
     assert res.findings == []
+
+
+def test_scp_denied_regions_are_skipped_not_failed():
+    class Scp(FakeClient):
+        def call(self, service, region, op, **kw):
+            if region == US and service == "ec2" and op == "describe_key_pairs":
+                raise ApiError(
+                    "UnauthorizedOperation",
+                    classify(
+                        "UnauthorizedOperation", "with an explicit deny in a service control policy"
+                    ),
+                    "denied",
+                    op,
+                )
+            return super().call(service, region, op, **kw)
+
+    res = scan_aws(client=Scp(), only=["ec2-key-pairs"])
+    st = next(a for a in res.assets if a.type == AssetType.CLOUD_PROJECT).properties["collectors"]
+    assert st["ec2-key-pairs"]["status"] == "ok"
+    assert "denied by an organization SCP: us-east-1" in st["ec2-key-pairs"]["note"]
+
+
+def test_caller_arn_is_redacted():
+    from shorcheck.aws.client import redact
+
+    msg = (
+        "User: arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_abc/jane.doe@example.com "
+        "is not authorized"
+    )
+    assert redact(msg) == "User: the caller is not authorized"
+
+
+def test_s3_website_origin_gets_its_own_rule():
+    from shorcheck.aws.rules import cloudfront_origins
+    from shorcheck.model import Asset, Evidence, Owner, OwnerKind
+
+    fe = Asset(
+        "aws:1:global:cloudfront:E9",
+        AssetType.LB_FRONTEND,
+        "CloudFront E9",
+        Owner(OwnerKind.TEAM, "web"),
+        evidence=[Evidence("m", "t", "now", {})],
+        properties={
+            "service": "cloudfront",
+            "origins": [
+                {
+                    "domain": "site.s3-website-eu-west-1.amazonaws.com",
+                    "protocol_policy": "http-only",
+                }
+            ],
+        },
+    )
+    (f,) = cloudfront_origins(fe)
+    assert f.rule_id == "HYG-AWS-CF-ORIGIN-003" and f.severity.value == "medium"
+    assert "Origin Access Control" in f.recommendation
