@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from ..baseline import with_section
 from ..model import AssetType, ScanResult, Severity
 
 
@@ -209,4 +210,4 @@ def render_gcp_markdown(result: ScanResult) -> str:
     for item in result.environment.get("limitations", []):
         add(f"- {item}")
     add("")
-    return "\n".join(lines)
+    return "\n".join(with_section(lines, result))

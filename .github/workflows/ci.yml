@@ -37,3 +37,18 @@ jobs:
           test "$CODE" = "1"
           python -c "import json; r=json.load(open('shorcheck.sarif'))['runs'][0]['results']; assert r, 'no results'; print(len(r), 'results')"
           python -c "import json; b=json.load(open('cbom.json')); assert b['specVersion'] == '1.6' and b['components']; print(len(b['components']), 'CBOM components')"
+      - id: diff
+        uses: ./
+        with:
+          package: .
+          path: tests/fixtures/code/sample_repo
+          fail-on: high
+          upload: "false"
+          sarif-file: diff.sarif
+          baseline-ref: HEAD
+      - name: Check that a baseline of the same commit makes nothing new
+        env:
+          CODE: ${{ steps.diff.outputs.exit-code }}
+        run: |
+          test "$CODE" = "0"
+          python -c "import json; r=json.load(open('diff.sarif'))['runs'][0]['results']; assert r and all(x['baselineState'] == 'unchanged' for x in r); print(len(r), 'unchanged')"

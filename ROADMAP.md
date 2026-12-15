@@ -28,8 +28,8 @@ call-level Go detection, Java/Kotlin (`KeyPairGenerator`, `Cipher.getInstance`).
 
 ## M2: Google Cloud collectors
 
-**Done in 0.5.0** (`shorcheck gcp`), except diff mode. Still to do: diff mode,
-GKE ingress / Gateway TLS, Cloud Run and App Engine custom domains, VPN (IKE).
+**Done in 0.5.0** (`shorcheck gcp`); diff mode (`--baseline`) in 0.6.0. Still
+to do: GKE ingress / Gateway TLS, Cloud Run and App Engine custom domains, VPN (IKE).
 
 Read the configuration behind the endpoints, so findings can be attributed to the
 setting and the owner that controls it (provider vs. team).
@@ -46,7 +46,9 @@ setting and the owner that controls it (provider vs. team).
   (`compute.sslPolicies.list`, `certificatemanager.certs.list`,
   `cloudsql.instances.list`, `cloudkms.cryptoKeys.list`,
   `iam.serviceAccountKeys.list`, ...), with a custom-role definition file.
-- Diff mode: compare two scan results and report what changed.
+- Diff mode: compare two scan results and report what changed. **Done in
+  0.6.0** (`--baseline FILE` for `scan`, `code` and `gcp`; `baseline` and
+  `baseline-ref` in the GitHub Action).
 
 ## M3: standard outputs and code
 

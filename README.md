@@ -74,13 +74,43 @@ shorcheck scan example.com --ssh example.com --format cbom --out endpoints.cdx.j
 | `--out FILE` | write to a file instead of stdout |
 | `--owner TEAM` | record the owning team on every item |
 | `--no-dns` | skip DNSSEC |
+| `--baseline FILE` | compare with an earlier JSON report (see [Diff mode](#diff-mode)) |
+| `--fail-on SEVERITY` | exit with status 1 if a finding of this severity or worse is found |
 
 `shorcheck code PATH|GIT_URL ...` takes local folders and public `https://` git
 URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
 afterwards). It accepts `--owner`, `--format md|json|sarif|cbom`, `--out`,
 `--include-tests` (count findings in test code in the summary; they are always
 listed) and `--fail-on critical|high|medium|low` (exit with status 1 if a
-finding of that severity or worse is found, for CI gates).
+finding of that severity or worse is found, for CI gates). `shorcheck scan`,
+`code` and `gcp` all accept `--baseline` and `--fail-on`.
+
+### Diff mode
+
+Switching on `--fail-on` in an existing project would fail on everything that is
+already there. Save a JSON report once, and compare later scans with it:
+
+```bash
+shorcheck code . --format json --out shorcheck-baseline.json      # once, e.g. on main
+shorcheck code . --baseline shorcheck-baseline.json --fail-on high  # later
+```
+
+With `--baseline`, every finding is marked **new**, **worse** (higher severity
+or, in code, new matching lines) or **unchanged**, and the baseline's findings
+that are gone are listed as **fixed**. `--fail-on` then counts only new and
+worse findings. The Markdown report starts with a "Changes since the baseline"
+section, SARIF results carry `baselineState`, and the JSON report has the
+summary in `environment.baseline` and the state of each finding in its
+`properties`.
+
+Matching ignores line numbers, so moving code does not create new findings: a
+code finding is matched on rule and file, and its lines on algorithm and the
+(redacted) source line. A TLS certificate is matched by the endpoint that
+presents it, so a renewed certificate is not new. A finding only counts as fixed
+when the same repository, endpoint or Google Cloud project was scanned again
+completely; one that could not be re-checked (for example a collector without
+permission) is reported as such, not as fixed. The baseline must be a scan of the
+same kind (`code`, `scan` or `gcp`).
 
 ## Use in GitHub Actions
 
@@ -100,16 +130,21 @@ jobs:
       security-events: write   # to upload SARIF
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.5.1
+      - uses: Rounak183/shorcheck@v0.6.0
         with:
           fail-on: high          # optional: fail the job on high or critical findings
+          # optional: in pull requests, fail only on what the pull request adds
+          baseline-ref: ${{ github.event.pull_request.base.sha }}
 ```
 
 Inputs: `path` (default `.`), `include-tests`, `fail-on`, `owner`, `upload`
 (`false` to skip the code-scanning upload, e.g. on private repositories without
 GitHub Advanced Security), `sarif-file` (default `shorcheck.sarif`), `package`
 (pip requirement; defaults to the action's own version), `cbom-file` (also write
-a CycloneDX CBOM, e.g. to keep as a build artifact) and `python-version`.
+a CycloneDX CBOM, e.g. to keep as a build artifact), `baseline` (a JSON report
+to compare with), `baseline-ref` (a git ref or commit to scan and compare with,
+e.g. the pull request's base commit; the action checks it out in a separate
+worktree, fetching it if the checkout is shallow) and `python-version`.
 
 In SARIF every matching line is one result. Post-quantum "good news" findings and
 test code (unless `include-tests`) are left out, and no source line is copied into

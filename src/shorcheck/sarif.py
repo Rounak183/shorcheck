@@ -122,8 +122,14 @@ def render_sarif(result: ScanResult, *, include_tests: bool | None = None) -> st
             message = f.title if not algo else f"{f.title.split(':')[0]}: {algo}"
             if ev.result.get("note") and ev.result["note"] not in message:
                 message += f" ({ev.result['note']})"
+            state = f.properties.get("baseline_state")
+            baseline = {}
+            if state:
+                fresh = state == "new" or line in f.properties.get("new_lines", [])
+                baseline = {"baselineState": "new" if fresh else "unchanged"}
             results.append(
                 {
+                    **baseline,
                     "ruleId": f.rule_id,
                     "ruleIndex": index[f.rule_id],
                     "level": _LEVEL[f.severity],

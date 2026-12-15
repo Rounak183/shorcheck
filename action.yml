@@ -6,6 +6,8 @@
 #   - uses: Rounak183/shorcheck@v0.5.1
 #     with:
 #       fail-on: high
+#       # In pull requests, fail only on findings the pull request adds:
+#       baseline-ref: ${{ github.event.pull_request.base.sha }}
 #
 # Read-only: the scanned code is read as text, never executed or installed.
 name: shorcheck code scan
@@ -24,6 +26,12 @@ inputs:
     default: "false"
   fail-on:
     description: Fail the job if a finding of this severity or worse is found (critical, high, medium, low). Empty never fails.
+    default: ""
+  baseline:
+    description: JSON report of an earlier scan (shorcheck code --format json). Findings already in it are marked unchanged and do not trip fail-on.
+    default: ""
+  baseline-ref:
+    description: Git ref or commit to scan as the baseline, e.g. the pull request's base commit. Only findings that are new or worse than at this ref trip fail-on. Ignored when baseline is set.
     default: ""
   owner:
     description: Team that owns this code (otherwise CODEOWNERS is used).
@@ -85,10 +93,27 @@ runs:
         OWNER: ${{ inputs.owner }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         CBOM_FILE: ${{ inputs.cbom-file }}
+        BASELINE: ${{ inputs.baseline }}
+        BASELINE_REF: ${{ inputs.baseline-ref }}
       run: |
         args=("$SCAN_PATH")
         if [ "$INCLUDE_TESTS" = "true" ]; then args+=(--include-tests); fi
         if [ -n "$OWNER" ]; then args+=(--owner "$OWNER"); fi
+        if [ -z "$BASELINE" ] && [ -n "$BASELINE_REF" ]; then
+          # Scan the same folder at the baseline ref, in a separate worktree.
+          base_dir="$RUNNER_TEMP/shorcheck-baseline"
+          git -C "$SCAN_PATH" fetch --quiet --depth=1 origin "$BASELINE_REF" 2>/dev/null || true
+          if git -C "$SCAN_PATH" worktree add --quiet --detach "$base_dir" "$BASELINE_REF" 2>/dev/null \
+             || git -C "$SCAN_PATH" worktree add --quiet --detach "$base_dir" FETCH_HEAD; then
+            prefix="$(git -C "$SCAN_PATH" rev-parse --show-prefix)"
+            BASELINE="$RUNNER_TEMP/shorcheck-baseline.json"
+            shorcheck code "$base_dir/$prefix" --format json --out "$BASELINE" || BASELINE=""
+            git -C "$SCAN_PATH" worktree remove --force "$base_dir" || true
+          else
+            echo "::warning::shorcheck could not check out baseline-ref $BASELINE_REF; comparing with nothing"
+          fi
+        fi
+        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
         shorcheck code "${args[@]}" --format md --out "$RUNNER_TEMP/shorcheck.md" || true
         cat "$RUNNER_TEMP/shorcheck.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
         if [ -n "$CBOM_FILE" ]; then shorcheck code "${args[@]}" --format cbom --out "$CBOM_FILE" || true; fi
@@ -113,5 +138,5 @@ runs:
         CODE: ${{ steps.scan.outputs.exit-code }}
       run: |
         if [ "$CODE" = "2" ]; then echo "::error::shorcheck could not scan the repository"; fi
-        if [ "$CODE" = "1" ]; then echo "::error::shorcheck found findings at or above the fail-on level"; fi
+        if [ "$CODE" = "1" ]; then echo "::error::shorcheck found findings at or above the fail-on level (with a baseline: new or worse ones only)"; fi
         exit "$CODE"

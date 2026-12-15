@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
+from .baseline import with_section
 from .model import Asset, AssetType, Evidence, ScanResult, Severity
 
 _MARK = {
@@ -250,7 +251,7 @@ def render_markdown(result: ScanResult) -> str:
             add(json.dumps(_short_result(ev.result), indent=2, default=str))
             add("```")
             add("")
-    return "\n".join(lines)
+    return "\n".join(with_section(lines, result))
 
 
 def _zone_for(host: str, zones: dict[str, Asset]) -> Asset | None:
@@ -405,7 +406,7 @@ def render_code_markdown(result: ScanResult) -> str:
                     add(f"- ... {more} more lines (see the JSON output)")
                 add(f"- Reproduce: `{f.evidence[0].command}`")
                 add("")
-    return "\n".join(lines) + "\n"
+    return "\n".join(with_section(lines, result)) + "\n"
 
 
 def _snippet(text: str) -> str:

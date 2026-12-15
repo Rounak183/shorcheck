@@ -5,6 +5,8 @@ shorcheck code ./my-service https://github.com/org/repo --owner payments --forma
 shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
 shorcheck code . --format cbom --out cbom.json
 shorcheck gcp --project my-project --format md --out gcp.md
+shorcheck code . --format json --out baseline.json        # once
+shorcheck code . --baseline baseline.json --fail-on high  # later: only new findings fail
 """
 
 from __future__ import annotations
@@ -13,10 +15,11 @@ import argparse
 import sys
 
 from . import __version__
+from .baseline import BaselineError, compare, is_changed, load_baseline
 from .cbom import render_cbom
 from .codescan import scan_code
 from .model import Severity
-from .report import render_code_markdown, render_json, render_markdown
+from .report import render_json, render_markdown
 from .sarif import render_sarif
 from .scanner import parse_target, scan
 
@@ -49,6 +52,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     s.add_argument("--owner", help="team that owns these endpoints (recorded on every item)")
     s.add_argument("--no-dns", action="store_true", help="skip the DNSSEC check")
+    s.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="JSON report of an earlier scan: mark findings as new, worse, unchanged or "
+        "fixed, and let --fail-on count only new and worse ones",
+    )
+    s.add_argument(
+        "--fail-on",
+        choices=[s.value for s in Severity if s != Severity.INFO],
+        metavar="SEVERITY",
+        help="exit with status 1 if a finding of this severity or worse is found",
+    )
     s.add_argument("--timeout", type=float, default=5.0, help="per-connection timeout in seconds")
 
     c = sub.add_parser(
@@ -72,6 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-tests",
         action="store_true",
         help="count findings in test code in the summary (they are always listed)",
+    )
+    c.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="JSON report of an earlier scan: mark findings as new, worse, unchanged or "
+        "fixed, and let --fail-on count only new and worse ones",
     )
     c.add_argument(
         "--fail-on",
@@ -113,6 +134,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--format", choices=["md", "json", "cbom"], default="md", help="report format")
     g.add_argument("--out", metavar="FILE", help="write the report to FILE instead of stdout")
     g.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="JSON report of an earlier scan: mark findings as new, worse, unchanged or "
+        "fixed, and let --fail-on count only new and worse ones",
+    )
+    g.add_argument(
         "--fail-on",
         choices=[s.value for s in Severity if s != Severity.INFO],
         metavar="SEVERITY",
@@ -149,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
             owner=args.owner,
             timeout=args.timeout,
         )
+        if args.baseline and not _apply_baseline(result, args.baseline):
+            return 2
         if args.format == "json":
             text = render_json(result)
         elif args.format == "cbom":
@@ -156,10 +185,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             text = render_markdown(result)
         _write(text, args.out, f"{len(result.assets)} assets, {len(result.findings)} findings")
+        if args.fail_on and _failing(result.findings, args.fail_on, include_tests=True):
+            return 1
     elif args.command == "gcp":
         from .gcp import scan_gcp
 
         result = scan_gcp(args.project, owner=args.owner, only=args.only)
+        if args.baseline and not _apply_baseline(result, args.baseline):
+            return 2
         if args.format == "json":
             text = render_json(result)
         elif args.format == "cbom":
@@ -175,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     elif args.command == "code":
         result = scan_code(args.sources, owner=args.owner, include_tests=args.include_tests)
+        if args.baseline and not _apply_baseline(result, args.baseline):
+            return 2
         if args.format == "json":
             text = render_json(result)
         elif args.format == "sarif":
@@ -182,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.format == "cbom":
             text = render_cbom(result)
         else:
-            text = render_code_markdown(result)
+            text = render_markdown(result)
         _write(text, args.out, f"{len(result.findings)} findings in {len(args.sources)} source(s)")
         if result.environment.get("errors") and len(result.environment["errors"]) == len(
             args.sources
@@ -195,16 +230,34 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _apply_baseline(result, path: str) -> bool:
+    try:
+        b = compare(result, load_baseline(path))
+    except BaselineError as exc:
+        print(f"shorcheck: {exc}", file=sys.stderr)
+        return False
+    print(
+        f"baseline {path}: {b['new']} new, {b['updated']} worse, {b['unchanged']} unchanged, "
+        f"{len(b['fixed'])} fixed",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _failing(findings, fail_on: str, include_tests: bool) -> bool:
+    """Findings at ``fail_on`` or worse; with a baseline, only new or worse ones count."""
     limit = Severity(fail_on).rank
     failing = [
         f
         for f in findings
-        if f.severity.rank <= limit and (include_tests or not f.properties.get("test_code"))
+        if f.severity.rank <= limit
+        and (include_tests or not f.properties.get("test_code"))
+        and is_changed(f)
     ]
     if failing:
+        new = " new or worse" if any("baseline_state" in f.properties for f in findings) else ""
         print(
-            f"shorcheck: {len(failing)} finding(s) at severity {fail_on} or worse",
+            f"shorcheck: {len(failing)}{new} finding(s) at severity {fail_on} or worse",
             file=sys.stderr,
         )
     return bool(failing)

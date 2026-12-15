@@ -13,6 +13,9 @@ internal modules, which may change between releases.
     open("crypto.sarif", "w").write(render_sarif(result))   # code scans only
     open("crypto.cdx.json", "w").write(render_cbom(result))  # CycloneDX 1.6 CBOM
 
+    compare(result, load_baseline("baseline.json"))  # diff mode: marks new findings
+    new = [f for f in result.findings if is_changed(f)]
+
 All scans are read-only: code scans never execute or install the scanned code,
 endpoint scans only send a hello and read the answer.
 """
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .baseline import BaselineError, compare, is_changed, load_baseline
 from .cbom import build_cbom, render_cbom
 from .codescan import scan_code as _scan_code
 from .model import Asset, Finding, QuantumRisk, ScanResult, Severity
@@ -32,11 +36,15 @@ from .scanner import scan as _scan
 
 __all__ = [
     "Asset",
+    "BaselineError",
     "Finding",
     "QuantumRisk",
     "ScanResult",
     "Severity",
     "build_cbom",
+    "compare",
+    "is_changed",
+    "load_baseline",
     "render_cbom",
     "render_markdown",
     "render_sarif",
