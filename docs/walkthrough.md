@@ -1,7 +1,10 @@
 # shorcheck: a hands-on walkthrough
 
-About 30–45 minutes. Each step has a command to run, what you should see, and
-what to look at. Run everything from an empty folder, e.g. `~/shorcheck-try`.
+About 30 minutes. Each step has a command to run, what you should see, and what to
+look at. One rule covers every command:
+
+> **`shorcheck <what to scan>`** saves an HTML report as `shorcheck-<name>.html` in
+> the folder you run it from, and opens it in your browser.
 
 ## 0. The idea in one minute
 
@@ -9,24 +12,14 @@ A quantum computer big enough to run Shor's algorithm breaks RSA, Diffie-Hellman
 and elliptic curves (ECDH, ECDSA, Ed25519). AES, SHA-2 and HMAC survive. So the
 work is: **find every place we use the breakable kind, and know who can change it.**
 
-shorcheck builds that inventory from three places:
+shorcheck works out what you gave it:
 
-| Command | Looks at | How |
+| You give it | It scans | How |
 |---|---|---|
-| `shorcheck code` | source code and config | reads files as text, never runs them |
-| `shorcheck scan` | live TLS and SSH endpoints | sends a hello, reads the answer, never logs in |
-| `shorcheck gcp` | Google Cloud configuration | read-only API calls (GET only) |
-| `shorcheck aws` | AWS configuration | read-only API calls (Describe/List/Get only) |
-
-Everything lands in one data model:
-
-```
-Asset (an endpoint, file, key, certificate, database...)
-  ├── Owner        who can actually change it (a team, or a provider like Google)
-  ├── CryptoUse    one algorithm in use, its purpose and quantum risk
-  └── Evidence     what was checked, when, the raw result, and a command to re-check by hand
-Finding            a problem on an asset, always with its evidence
-```
+| a folder or a GitHub URL | source code and config | reads files as text, never runs them |
+| a hostname (`example.com`) | the live TLS endpoint | sends a hello, reads the answer, never logs in |
+| `ssh://host` | the live SSH endpoint | reads the algorithms the server offers, never logs in |
+| `gcp --project …` / `aws --profile …` | cloud configuration | read-only API calls only |
 
 Every finding has **two scores**, and they mean different things:
 
@@ -36,106 +29,80 @@ Every finding has **two scores**, and they mean different things:
   - `low` = symmetric crypto and hashes. `none` = already post-quantum (e.g. X25519MLKEM768).
 - **Severity** (`critical` … `info`): how urgently to act, counting classical weaknesses too (TLS 1.0, MD5, a private key committed to git).
 
-## 1. Install
-
-shorcheck is a command-line tool: install it once, then point it at whatever you
-want to scan (a hostname, a folder, a GitHub URL, a cloud account). It does not
-need to live inside the repo you scan.
-
-**Option A: install directly (recommended).** `pipx` puts a `shorcheck` command on
-your PATH that works from any folder, and keeps its dependencies in their own
-environment for you:
+## 1. Install and set up a folder
 
 ```bash
 brew install pipx && pipx ensurepath      # once; then open a new terminal tab
 pipx install "shorcheck[gcp,aws]"         # the extras add Google Cloud and AWS support
-shorcheck --version                       # shorcheck 0.9.1
+shorcheck --version                       # shorcheck 0.10.0
 ```
 
-Later: `pipx upgrade shorcheck`. With `uv`, `uv tool install "shorcheck[gcp,aws]"`
-does the same. (A plain `pip install` into the system Python usually fails on
-macOS with "externally-managed-environment"; that is what pipx avoids.)
+Later: `pipx upgrade shorcheck`. (A plain `pip install` into the system Python
+usually fails on macOS with "externally-managed-environment"; pipx avoids that.
+With `uv`: `uv tool install "shorcheck[gcp,aws]"`.)
 
-**Option B: a virtual environment**, if you prefer to manage it yourself:
+Make a folder for the reports and work from there:
 
 ```bash
-python3 -m venv ~/shorcheck-try/.venv && source ~/shorcheck-try/.venv/bin/activate
-pip install "shorcheck[gcp,aws]"
-shorcheck --version
+mkdir -p ~/Desktop/shorcheck-try && cd ~/Desktop/shorcheck-try
 ```
 
-**What to scan.** Your own repos, public ones, or internal Multiverse product
-code. Never client code (anything under `~/Desktop/multiverse/`). Everything runs
-locally and nothing is uploaded, but results of a company repo stay internal:
-write reports outside the repo, and don't post them.
+Every report below lands in `~/Desktop/shorcheck-try`.
+
+**What to scan.** Your own repos, public ones, internal Multiverse product code.
+Everything runs on your machine and nothing is uploaded. Reports about company or
+client code stay internal: don't post them.
 
 ## 2. Live endpoints (2 minutes)
 
 ```bash
-shorcheck scan cloudflare.com google.com --ssh github.com --out endpoints.md
+shorcheck cloudflare.com google.com ssh://github.com
 ```
 
-Open `endpoints.md`. Things to notice:
+The page opens (`shorcheck-cloudflare.com-and-2-more.html`). Things to notice:
 
-- **Summary table**: all three already support a post-quantum hybrid key exchange
-  (`X25519MLKEM768` for TLS, `mlkem768x25519-sha256` for SSH). That's the good news.
-- **But** they still accept TLS 1.0/1.1 and static RSA key exchange for old clients.
-  Those are `high` because a client that negotiates them gets no quantum (or even
-  forward-secrecy) protection.
+- **Endpoints at a glance**: all three already offer a post-quantum hybrid key
+  exchange (`X25519MLKEM768` for TLS, `mlkem768x25519-sha256` for SSH). Good news.
+- **But** they still accept TLS 1.0/1.1 and static RSA key exchange for old clients
+  (✗ in the table). Those are `high`: a client that negotiates them gets no quantum
+  (or even forward-secrecy) protection.
 - **Certificates** are classical ECDSA: `medium` quantum risk. Nobody can fix that
   yet (post-quantum certificates are not in browsers), so it is `low` severity.
-- **Evidence section**: every check has a `Reproduce` line, an `openssl` or `ssh`
-  command you can paste to confirm it by hand. Try one.
-
-Now the same scan as a page you'd actually show someone:
-
-```bash
-shorcheck scan cloudflare.com google.com --ssh github.com --format html --out endpoints.html
-open endpoints.html
-```
-
-It is a plain file, not a hosted site: `open` shows it in your browser (or
-double-click it in Finder, or drop it into Slack). No server, no login, no network
-requests. Look at the **Endpoints at a glance** table (✓/✗ per check), then click any
-finding to see its evidence and reproduce command. One run writes one format, so
-run the command again with a different `--format` / `--out` if you want both.
+- **Click a finding**: every check shows its evidence and a `reproduce` command
+  (`openssl` or `ssh`) you can paste to confirm it by hand. Try one.
 
 Try your own domain or a staging host you're allowed to scan, with `--owner my-team`.
 
 ## 3. Code (5 minutes)
 
-Scan a public repo straight from GitHub (shallow clone into a temp folder, deleted after):
+A public repo, straight from GitHub (shallow clone into a temp folder, deleted after):
 
 ```bash
-shorcheck code https://github.com/FiloSottile/age --format html --out age.html
-open age.html
+shorcheck https://github.com/FiloSottile/age
 ```
 
 `age` is an encryption tool, so it is full of crypto: expect ~17 findings
-(X25519, RSA for SSH keys, …). On the page, look at:
+(X25519, RSA for SSH keys, …), 9 of them outside test code. On the page:
 
 - the **charts** at the top: findings by quantum risk and severity, which
   **algorithms** were found and which **files** have the most;
-- the **Findings** list: click a finding to see the **file and lines**, a short
+- the **Findings** list: click a finding for the **file and lines**, a short
   redacted snippet, the owner (from `CODEOWNERS` if the repo has one) and a command
-  to check it by hand. Use the severity / quantum-risk chips and the search box to
-  narrow it down;
+  to check it by hand. Use the severity / quantum-risk buttons and the search box;
 - **test code** findings are hidden and not counted; click **include test code** to
-  show them (or pass `--include-tests` to count them in the numbers too);
+  show them;
 - the **Limitations** at the bottom: it is pattern-based, so it sees
   `rsa.generate_private_key(...)` but not an algorithm chosen at runtime from a
   config variable.
 
-Now scan something of yours (a local folder works the same):
+A local folder works the same way:
 
 ```bash
-shorcheck code ~/path/to/some/repo --format html --out ~/shorcheck-try/mine.html
-open ~/shorcheck-try/mine.html
+shorcheck ~/Desktop/path/to/your/repo
 ```
 
-(Writing the report outside the repo keeps it out of git; for company code, keep it
-internal.) Check a few findings by hand: are they real? Anything obviously missed?
-Those are the most useful things to write down.
+The report still lands in `~/Desktop/shorcheck-try` (where you ran the command), not
+in the repo. Check a few findings by hand: are they real? Anything obviously missed?
 
 **Languages.** Python is parsed properly; JavaScript/TypeScript, Go, Java, Kotlin and
 Scala (plus Spring/Tomcat TLS settings in `.properties`/`.yml`/`.xml`) are matched
@@ -147,36 +114,36 @@ The page header shows how many files of each language were read.
 quantum-breakable or weak crypto of its own. Typical for web apps that sign JWTs
 with HS256 (HMAC: quantum-safe) and leave TLS to a load balancer. The inventory
 still lists what it saw and why each item is not a finding, and the card says what
-a code scan cannot see (TLS at the ingress, dependencies): check those with
-`shorcheck scan` on the deployed endpoints.
+a code scan cannot see (TLS at the ingress, dependencies): scan the deployed
+hostname for that, as in step 2.
 
-**Many repos at once.** From a shorcheck checkout,
-`python scripts/run_corpus.py ~/Desktop/shorcheck-try/corpus` scans every repo in
-`corpus/repos.txt` (public JWT/SSH/TLS libraries, ordinary apps, configs) and writes
-a `SUMMARY.md` plus an `.html` report per repo. Or loop over your own list:
+**More repos.** One page per repo:
 
 ```bash
-for r in paramiko/paramiko square/okhttp jwtk/jjwt panva/jose golang-jwt/jwt; do
-  shorcheck code https://github.com/$r --format html --out ~/Desktop/shorcheck-try/${r//\//_}.html
+for r in paramiko/paramiko square/okhttp jwtk/jjwt panva/jose golang-jwt/jwt auth0/java-jwt jpadilla/pyjwt; do
+  shorcheck https://github.com/$r --no-open
 done
+open shorcheck-*.html
 ```
+
+(Several targets in one command, `shorcheck URL1 URL2`, give one combined page.)
 
 ## 4. Diff mode: the CI story (5 minutes)
 
-Make a tiny repo and a baseline:
+Make a tiny repo and save a baseline (the `.json` extension picks the format):
 
 ```bash
-mkdir demo && cd demo && git init -q
+mkdir -p ~/Desktop/shorcheck-try/demo && cd ~/Desktop/shorcheck-try/demo && git init -q
 cat > app.py <<'EOF'
 from cryptography.hazmat.primitives.asymmetric import rsa
 import hashlib
 key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 digest = hashlib.md5(b"x").hexdigest()
 EOF
-shorcheck code . --format json --out ../baseline.json
+shorcheck . --out ../baseline.json
 ```
 
-Change the code: add a line at the top, remove MD5, add an EC key:
+Change the code (add a line at the top, remove MD5, add an EC key) and compare:
 
 ```bash
 cat > app.py <<'EOF'
@@ -185,51 +152,48 @@ from cryptography.hazmat.primitives.asymmetric import rsa, ec
 key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 other = ec.generate_private_key(ec.SECP256R1())
 EOF
-shorcheck code . --baseline ../baseline.json --fail-on low --format html --out ../diff.html; echo "exit code: $?"
+shorcheck . --baseline ../baseline.json --fail-on low; echo "exit code: $?"
 cd ..
-open diff.html
 ```
 
-Expect `0 new, 1 worse, 0 unchanged, 1 fixed` in the terminal and exit code 1. The
-page leads with the same numbers: **1 new or worse** (the RSA/EC signature finding
-gained a line: the EC key, tagged **worse**) and **1 fixed** (MD5, listed under
-"Fixed since the baseline"). Click **only new or worse** to see just what this change
-introduced. The RSA line moved but is not "new": matching ignores line numbers.
-(`--out ../diff.md` without `--format html` gives the same as Markdown, with a
-"Changes since the baseline" section.)
+Expect `0 new, 1 worse, 0 unchanged, 1 fixed` in the terminal and exit code 1, and
+the page (`demo/shorcheck-demo.html`) opens leading with the same numbers: **1 new
+or worse** (the RSA/EC signature finding gained a line: the EC key, tagged
+**worse**) and **1 fixed** (MD5, under "Fixed since the baseline"). Click **only new
+or worse** to see just what this change introduced. The RSA line moved but is not
+"new": matching ignores line numbers.
 
 Run it again with `--fail-on high`: exit code 0, because nothing new is that severe.
 
-## 5. The other formats (3 minutes)
+## 5. Other formats (2 minutes)
 
-You have already used `md` (the default) and `html`. Both work for every command
-(`scan`, `code`, `gcp`, `aws`). The rest are for machines:
+HTML is the default. For anything else, name the file and the extension picks the
+format:
 
 ```bash
-shorcheck code https://github.com/FiloSottile/age --format sarif --out age.sarif
-shorcheck code https://github.com/FiloSottile/age --format cbom --out age.cdx.json
-shorcheck scan cloudflare.com --format json --out cf.json
+shorcheck https://github.com/FiloSottile/age --out age.md        # Markdown, for a wiki or a ticket
+shorcheck https://github.com/FiloSottile/age --out age.sarif     # GitHub code scanning
+shorcheck https://github.com/FiloSottile/age --out age.cdx.json  # CycloneDX 1.6 CBOM
+shorcheck cloudflare.com --out cf.json                           # the full data model
 ```
 
 - **SARIF** is what GitHub code scanning reads (Security tab, PR annotations).
-- **CBOM** is CycloneDX 1.6, the emerging standard "cryptography bill of materials"
-  that compliance and asset-management tools import. Paste it into
-  https://cyclonedx.github.io/cyclonedx-web-tool/ or just skim the `components`.
-- **HTML** is for people: share the file instead of a README-style report.
+- **CBOM** is CycloneDX 1.6, the emerging "cryptography bill of materials" standard
+  that compliance and asset-management tools import.
 - **JSON** is the full data model; every other format is built from it.
+
+`--no-open` writes the HTML without opening it (CI sets that automatically).
 
 ## 6. Google Cloud (optional, 5 minutes)
 
 Uses your own login (`gcloud auth application-default login`), read-only:
 
 ```bash
-shorcheck gcp --project shorcheck-sandbox --out gcp.md
+shorcheck gcp --project shorcheck-sandbox
 ```
 
-The sandbox is empty now (0 findings). The **Coverage** table is still worth
-reading: it shows each collector and whether it had permission. For a real
-project, `deploy/gcp/shorcheck-reader-role.yaml` in the repo is the minimal
-read-only role to give it.
+The sandbox is empty now (0 findings). For a real project,
+`deploy/gcp/shorcheck-reader-role.yaml` in the repo is the minimal read-only role.
 
 ## 6b. AWS (optional, 5 minutes)
 
@@ -238,30 +202,27 @@ Read-only: the client refuses anything but Describe/List/Get calls. If the login
 has expired, run `aws sso login --profile shorcheck-test` first.
 
 ```bash
-shorcheck aws --profile shorcheck-test --region eu-west-1 --out aws.md
+shorcheck aws --profile shorcheck-test --region eu-west-1
 ```
 
-Look at the **Load balancer frontends** table: the "Min TLS / PQ key exchange"
-column is the quick answer to "which of our public endpoints are quantum-safe
+Look at the **TLS policies** table: min TLS and post-quantum key exchange per
+policy is the quick answer to "which of our public endpoints are quantum-safe
 today?". In this account you should see three CloudFront distributions (all
 post-quantum, one allowing TLS 1.0 because it uses the default certificate), two
-S3 website origins reached over plain HTTP, RDS with TLS enforced, and old RSA
-EC2 key pairs. The Coverage table shows 7 regions skipped because the
-organization's SCP denies them, and IAM as permission-denied (the PowerUser role
-cannot read IAM): both expected.
+S3 website origins reached over plain HTTP, RDS with TLS enforced, and old RSA EC2
+key pairs. 7 regions are skipped because the organization's SCP denies them, and
+IAM is permission-denied (the PowerUser role cannot read IAM): both expected.
 
 Then confirm one result live, the way an auditor would:
 
 ```bash
-shorcheck scan desafioalia.multiverseapp.ai --no-dns
+shorcheck desafioalia.multiverseapp.ai --no-dns
 ```
 
 On AWS, post-quantum key exchange on load balancers is a setting (the
-`...-PQ-2025-09` security policies), so accounts with ALBs will usually show
-**no** there until someone switches the policy.
-
-These results are internal: keep them out of the announcement unless the
-account's owner agrees.
+`...-PQ-2025-09` security policies), so accounts with ALBs will usually show **no**
+there until someone switches the policy. These results are internal: keep them out
+of the announcement unless the account's owner agrees.
 
 ## 7. GitHub Action (optional, 10 minutes)
 
@@ -276,15 +237,21 @@ jobs:
     permissions: { contents: read, security-events: write }
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.9.1
+      - uses: Rounak183/shorcheck@v0.10.0
         with:
           fail-on: high
           baseline-ref: ${{ github.event.pull_request.base.sha }}
           upload: "false"   # set to "true" on public repos / with GitHub Advanced Security
 ```
 
-The run page gets the Markdown report as its summary. In a pull request, only
-findings that the PR adds can fail the job.
+The run page gets the report as its summary. In a pull request, only findings that
+the PR adds can fail the job.
+
+## Every option
+
+The short form covers most uses. The subcommands give every option:
+`shorcheck code --help`, `shorcheck scan --help`, `shorcheck gcp --help`,
+`shorcheck aws --help`. For example `shorcheck scan example.com:8443 --ssh host`.
 
 ## Questions worth answering while you test
 
@@ -293,4 +260,4 @@ Write these down; they decide what to show in the announcement:
 1. Which finding surprised you most?
 2. Any false positives? (a finding that isn't real crypto use)
 3. Anything you expected it to find and it didn't?
-4. Is the Markdown report readable for someone who has never seen it?
+4. Is the HTML report clear for someone who has never seen shorcheck?

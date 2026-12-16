@@ -359,7 +359,7 @@ def test_cli_code_json(tmp_path, capsys):
 
 
 def test_cli_code_markdown_stdout(capsys):
-    assert cli.main(["code", str(SAMPLE), "--include-tests"]) == 0
+    assert cli.main(["code", str(SAMPLE), "--include-tests", "--format", "md"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("# shorcheck code report")
     assert "included in the counts" in out

@@ -57,37 +57,39 @@ This installs the `shorcheck` command. El Portero fans can type `portero` instea
 ## Use
 
 ```bash
-shorcheck scan cloudflare.com google.com github.com --ssh github.com
-shorcheck scan api.example.com:8443 --owner platform-team --format json --out scan.json
-shorcheck scan example.org --no-dns --timeout 10
+shorcheck .                                   # this folder's code
+shorcheck https://github.com/org/repo         # a public repo (shallow clone, deleted after)
+shorcheck example.com api.example.com:8443    # live TLS endpoints
+shorcheck ssh://example.com                   # a live SSH endpoint
+```
 
-shorcheck code ./my-service --owner payments
-shorcheck code https://github.com/org/repo ./other-repo --format json --out code.json
-shorcheck code ./my-service --include-tests
-shorcheck code . --format sarif --out shorcheck.sarif --fail-on high
-shorcheck code . --format cbom --out cbom.json
-shorcheck code . --format html --out crypto.html   # one page with charts, open it in a browser
-shorcheck scan example.com --ssh example.com --format cbom --out endpoints.cdx.json
+shorcheck works out what each target is (an existing folder or an https git URL is
+code, `ssh://host` is SSH, anything else that looks like a hostname is TLS), saves
+an HTML report as `shorcheck-NAME.html` **in the current folder**, and opens it in
+your browser. Other formats come from the `--out` extension:
+
+```bash
+shorcheck . --out report.md          # Markdown
+shorcheck . --out shorcheck.sarif    # SARIF 2.1.0 for GitHub code scanning
+shorcheck . --out cbom.cdx.json      # CycloneDX 1.6 CBOM
+shorcheck . --out scan.json          # the full data model (also the --baseline input)
+shorcheck . --baseline scan.json --fail-on high   # CI: only new findings fail
 ```
 
 | Option | Meaning |
 |---|---|
-| `HOST[:PORT] ...` | TLS endpoints (default port from `--port`, 443) |
-| `--ssh HOST[:PORT]` | SSH endpoint, repeatable (default port 22) |
-| `--format md\|html\|json\|cbom` | Markdown report for people, a self-contained HTML page with charts, JSON (the data model) for machines, CycloneDX 1.6 CBOM for other tools |
-| `--out FILE` | write to a file instead of stdout |
+| `--out FILE` | where to write the report; the extension picks the format (`.html` `.md` `.json` `.sarif` `.cdx.json`) |
+| `--format md\|html\|json\|sarif\|cbom` | force a format; with `--format` and no `--out` the report goes to stdout |
+| `--no-open` | write the HTML but do not open it (automatic when `CI` is set) |
 | `--owner TEAM` | record the owning team on every item |
-| `--no-dns` | skip DNSSEC |
+| `--include-tests` | count findings in test code in the summary (they are always listed) |
 | `--baseline FILE` | compare with an earlier JSON report (see [Diff mode](#diff-mode)) |
-| `--fail-on SEVERITY` | exit with status 1 if a finding of this severity or worse is found |
+| `--fail-on SEVERITY` | exit with status 1 if a (new) finding of this severity or worse is found |
+| `--no-dns`, `--timeout S` | hostnames: skip DNSSEC, per-connection timeout |
 
-`shorcheck code PATH|GIT_URL ...` takes local folders and public `https://` git
-URLs (shallow-cloned with `--depth 1` into a temporary folder that is deleted
-afterwards). It accepts `--owner`, `--format md|html|json|sarif|cbom`, `--out`,
-`--include-tests` (count findings in test code in the summary; they are always
-listed) and `--fail-on critical|high|medium|low` (exit with status 1 if a
-finding of that severity or worse is found, for CI gates). `shorcheck scan`,
-`code` and `gcp` all accept `--baseline` and `--fail-on`.
+The subcommands give every option: `shorcheck scan` (`--port`, `--ssh HOST`),
+`shorcheck code`, `shorcheck gcp`, `shorcheck aws` (see below). They follow the
+same output rules.
 
 ### Diff mode
 

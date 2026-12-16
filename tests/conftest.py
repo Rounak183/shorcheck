@@ -115,3 +115,8 @@ def make_tls_probe():
 @pytest.fixture
 def make_evidence():
     return ev
+
+
+@pytest.fixture(autouse=True)
+def _never_open_a_browser(monkeypatch):
+    monkeypatch.setenv("SHORCHECK_NO_OPEN", "1")
