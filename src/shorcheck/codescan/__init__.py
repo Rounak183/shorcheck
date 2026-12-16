@@ -369,6 +369,14 @@ def to_inventory(
         quantum = r.quantum_risk
         if rule_id == SECRET:
             quantum = max((h.get_quantum_risk() for h, _ in items), key=_risk_rank)
+        # One line can match several algorithms (algorithms=["RS256", "ES256", ...]);
+        # the title lists them all, so keep one evidence row per line and method.
+        seen: set[tuple[int, str]] = set()
+        unique = []
+        for h, ev in items:
+            if (h.line, ev.method) not in seen:
+                seen.add((h.line, ev.method))
+                unique.append((h, ev))
         findings.append(
             Finding(
                 rule_id=rule_id,
@@ -379,11 +387,11 @@ def to_inventory(
                 owner=owner,
                 description=description,
                 recommendation=r.recommendation,
-                evidence=[ev for _, ev in items],
+                evidence=[ev for _, ev in unique],
                 properties={
                     "repo": repo,
                     "path": rel_path,
-                    "lines": [h.line for h, _ in items],
+                    "lines": list(dict.fromkeys(h.line for h, _ in unique)),
                     "code_kind": kind,
                     "test_code": kind == "test",
                     "likely_non_security": non_security,

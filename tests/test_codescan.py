@@ -448,3 +448,16 @@ def test_go_rsa_encryption_is_key_transport():
         "wrappedKey, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pk, fileKey, label)\n"
     )
     assert [(h.rule_id, h.algorithm) for h in hits] == [(KEX, "RSA-OAEP")]
+
+
+def test_one_line_with_several_algorithms_is_one_evidence_row(tmp_path):
+    (tmp_path / "auth.py").write_text(
+        "import jwt\n"
+        "def check(token, key):\n"
+        '    return jwt.decode(token, key, algorithms=["RS256", "ES256", "ES384"])\n'
+    )
+    result = scan_code([str(tmp_path)])
+    (f,) = [f for f in result.findings if f.rule_id == SIG]
+    assert "RS256" in f.title and "ES384" in f.title
+    assert len(f.evidence) == 1
+    assert f.properties["lines"] == [3]
