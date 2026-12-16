@@ -24,7 +24,8 @@ configuration, so teams can see where classical crypto lives in their repos.
   false-positive rate before release.
 
 Next small steps: per-repo overrides for test folders (`.shorcheck.toml`),
-call-level Go detection, Java/Kotlin (`KeyPairGenerator`, `Cipher.getInstance`).
+call-level Go detection. Java/Kotlin/Scala and Spring/Tomcat TLS config: **done in
+0.9.0** (JCA `getInstance` calls, BouncyCastle, OkHttp, jjwt/Nimbus/auth0 JWT).
 
 ## M2: Google Cloud collectors
 

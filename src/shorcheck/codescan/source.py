@@ -42,6 +42,8 @@ SKIP_DIRS = {
     "dist",
     "build",
     "vendor",
+    "target",  # Maven / sbt build output
+    ".gradle",
     "third_party",
     "third-party",
     "thirdparty",
@@ -72,7 +74,8 @@ TEST_DIRS = {
 }
 _TEST_FILE = re.compile(
     r"(^test_.*\.py$|_test\.py$|^tests?\.py$|^conftest\.py$|_test\.go$"
-    r"|\.(test|spec)\.[cm]?[jt]sx?$|^fixtures?\.[\w.]+$|_fixtures?\.[\w.]+$)"
+    r"|\.(test|spec)\.[cm]?[jt]sx?$|^fixtures?\.[\w.]+$|_fixtures?\.[\w.]+$"
+    r"|(?<=[a-z0-9])(Tests?|IT)\.(java|kt|scala)$|(?<=[a-z0-9])Spec\.(groovy|scala)$)"
 )
 
 
@@ -103,6 +106,9 @@ DOC_SUFFIXES = {".md", ".rst", ".txt", ".adoc"}
 PY = {".py"}
 JS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 GO = {".go"}
+JAVA = {".java"}
+KOTLIN = {".kt", ".kts"}
+SCALA = {".scala", ".sc"}
 # Everything else that is text is still read by the generic detectors
 # (committed private keys, database URLs) and by the config detectors.
 
@@ -127,6 +133,12 @@ def language(rel_path: str) -> str:
         return "javascript"
     if suffix in GO:
         return "go"
+    if suffix in JAVA:
+        return "java"
+    if suffix in KOTLIN:
+        return "kotlin"
+    if suffix in SCALA:
+        return "scala"
     return "other"
 
 

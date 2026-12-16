@@ -1,5 +1,5 @@
-"""Line-based detectors for JavaScript/TypeScript, Go, config files, committed keys
-and database URLs.
+"""Line-based detectors for JavaScript/TypeScript, Go, Java/Kotlin/Scala, config
+files, committed keys and database URLs.
 
 These use regular expressions, which is less exact than a syntax tree: they see
 text, not meaning. To keep false positives down each pattern is anchored on an
@@ -748,4 +748,409 @@ def config_kind(rel_path: str, text: str) -> str | None:
         or name in ("httpd.conf", "ssl.conf", ".htaccess")
     ) and re.search(r"ssl_protocols|ssl_ciphers|ssl_ecdh_curve|SSLProtocol", text):
         return "nginx"
+    if is_jvm_config(rel_path, text):
+        return "jvm"
     return None
+
+
+# --- Java / Kotlin / Scala (JVM) ----------------------------------------------------
+#
+# The JCA names the algorithm as a string literal: KeyPairGenerator.getInstance("RSA"),
+# Cipher.getInstance("RSA/ECB/OAEPPadding"), Signature.getInstance("SHA256withECDSA").
+# That literal is what we anchor on; an algorithm read from config is not seen.
+
+_JS_STR = r'"([^"\\]{1,80})"'
+
+
+def _pq_name(a: str) -> tuple | None:
+    u = a.upper()
+    if u.startswith(("ML-KEM", "MLKEM", "KYBER")):
+        return PQ, "ML-KEM", "post-quantum KEM", {"purpose": Purpose.KEY_EXCHANGE}
+    if u.startswith(("ML-DSA", "MLDSA", "DILITHIUM")):
+        return PQ, "ML-DSA", "post-quantum signature", {"purpose": Purpose.SIGNATURE}
+    if u.startswith(("SLH-DSA", "SLHDSA", "SPHINCS")):
+        return PQ, "SLH-DSA", "post-quantum signature", {"purpose": Purpose.SIGNATURE}
+    return None
+
+
+def _jca_key(alg: str) -> tuple | None:
+    """KeyPairGenerator / KeyFactory / KeyPairGeneratorSpi algorithm names."""
+    u = alg.upper()
+    if u in ("RSA", "RSASSA-PSS"):
+        return SIG, "RSA", ""
+    if u in ("EC", "ECDSA"):
+        return SIG, "EC key (ECDSA or ECDH)", ""
+    if u == "DSA":
+        return SIG, "DSA", ""
+    if u in ("ED25519", "ED448", "EDDSA"):
+        return SIG, {"ED25519": "Ed25519", "ED448": "Ed448"}.get(u, "EdDSA"), ""
+    if u in ("DH", "DIFFIEHELLMAN"):
+        return KEX, "DH (finite field)", ""
+    if u in ("X25519", "X448", "XDH"):
+        return KEX, alg if u != "XDH" else "XDH (X25519/X448)", ""
+    return _pq_name(alg)
+
+
+def _jca_agreement(alg: str) -> tuple | None:
+    u = alg.upper()
+    if u in ("ECDH", "ECCDH", "ECMQV", "ECDHC"):
+        return KEX, "ECDH", ""
+    if u in ("DH", "DIFFIEHELLMAN"):
+        return KEX, "DH (finite field)", ""
+    if u in ("X25519", "X448", "XDH"):
+        return KEX, alg if u != "XDH" else "XDH (X25519/X448)", ""
+    return _pq_name(alg)
+
+
+def _jca_kem(alg: str) -> tuple | None:
+    if alg.upper().startswith("DHKEM"):
+        return KEX, "DHKEM (ECDH-based KEM)", ""
+    return _pq_name(alg)
+
+
+def _jca_signature(alg: str) -> list[tuple]:
+    """``SHA256withRSA``, ``SHA1withECDSA``, ``Ed25519``, ``RSASSA-PSS``, ``ML-DSA-65``."""
+    pq = _pq_name(alg)
+    if pq:
+        return [pq]
+    digest, _, key = alg.rpartition("with")
+    key = (key or alg).upper()
+    out: list[tuple] = []
+    if key.startswith(("RSA", "RSASSA")):
+        out.append((SIG, "RSA signature", alg))
+    elif key.startswith(("ECDSA", "PLAIN-ECDSA", "CVC-ECDSA", "ECNR")):
+        out.append((SIG, "ECDSA signature", alg))
+    elif key.startswith("DSA"):
+        out.append((SIG, "DSA signature", alg))
+    elif key in ("ED25519", "ED448", "EDDSA"):
+        out.append((SIG, f"{alg} signature", ""))
+    if digest.upper().replace("-", "") in ("MD5", "MD2", "SHA1", "SHA"):
+        out.append((HASH, "MD5" if digest.upper().startswith("MD") else "SHA-1", f"in {alg}"))
+    return out
+
+
+_JCA_LEGACY_CIPHERS = {
+    "DES": "DES",
+    "DESEDE": "3DES",
+    "TRIPLEDES": "3DES",
+    "DESEDEWRAP": "3DES",
+    "RC4": "RC4",
+    "ARCFOUR": "RC4",
+    "BLOWFISH": "Blowfish",
+    "RC2": "RC2",
+}
+
+
+def _jca_cipher(transformation: str) -> list[tuple]:
+    alg, _, rest = transformation.partition("/")
+    mode = rest.split("/")[0].upper() if rest else ""
+    u = alg.upper()
+    if u == "RSA":
+        return [(KEX, "RSA encryption (key transport)", transformation)]
+    if u in ("ECIES", "ECIESWITHAES-CBC"):
+        return [(KEX, "ECIES (ECDH key agreement)", transformation)]
+    if u in _JCA_LEGACY_CIPHERS:
+        return [(CIPHER, _JCA_LEGACY_CIPHERS[u], transformation)]
+    if u.startswith("AES") and (mode == "ECB" or not rest):
+        note = (
+            'Cipher.getInstance("AES") means AES/ECB/PKCS5Padding'
+            if not rest
+            else "ECB encrypts equal blocks to equal ciphertext"
+        )
+        return [(CIPHER, "AES in ECB mode", note)]
+    return []
+
+
+def _jca_digest(alg: str) -> tuple | None:
+    u = alg.upper().replace("-", "")
+    if u in ("MD5", "MD2", "MD4"):
+        return HASH, alg.upper(), ""
+    if u in ("SHA1", "SHA"):
+        return HASH, "SHA-1", ""
+    return None
+
+
+_JVM_OLD_TLS = re.compile(r'"(SSLv3|SSLv2|SSL|TLSv1(?![.\d])|TLSv1\.1)"')
+_JVM_OLD_TLS_NAME = {
+    "SSL": "SSL (any version)",
+    "SSLv2": "SSL 2.0",
+    "SSLv3": "SSL 3.0",
+    "TLSv1": "TLS 1.0",
+    "TLSv1.1": "TLS 1.1",
+}
+
+_BC_CLASSES = {
+    "RSAKeyPairGenerator": (SIG, "RSA", "BouncyCastle"),
+    "RSADigestSigner": (SIG, "RSA signature", "BouncyCastle"),
+    "PSSSigner": (SIG, "RSA-PSS signature", "BouncyCastle"),
+    "RSAEngine": (KEX, "RSA encryption (key transport)", "BouncyCastle"),
+    "OAEPEncoding": (KEX, "RSA-OAEP (key transport)", "BouncyCastle"),
+    "PKCS1Encoding": (KEX, "RSA PKCS#1 v1.5 encryption (key transport)", "BouncyCastle"),
+    "ECKeyPairGenerator": (SIG, "EC key (ECDSA or ECDH)", "BouncyCastle"),
+    "ECDSASigner": (SIG, "ECDSA signature", "BouncyCastle"),
+    "DSASigner": (SIG, "DSA signature", "BouncyCastle"),
+    "Ed25519Signer": (SIG, "Ed25519 signature", "BouncyCastle"),
+    "Ed25519KeyPairGenerator": (SIG, "Ed25519", "BouncyCastle"),
+    "ECDHBasicAgreement": (KEX, "ECDH", "BouncyCastle"),
+    "ECDHCBasicAgreement": (KEX, "ECDH", "BouncyCastle"),
+    "X25519Agreement": (KEX, "X25519", "BouncyCastle"),
+    "X25519KeyPairGenerator": (KEX, "X25519", "BouncyCastle"),
+    "DHBasicAgreement": (KEX, "DH (finite field)", "BouncyCastle"),
+    "DHKeyPairGenerator": (KEX, "DH (finite field)", "BouncyCastle"),
+    "DESedeEngine": (CIPHER, "3DES", "BouncyCastle"),
+    "DESEngine": (CIPHER, "DES", "BouncyCastle"),
+    "RC4Engine": (CIPHER, "RC4", "BouncyCastle"),
+    "BlowfishEngine": (CIPHER, "Blowfish", "BouncyCastle"),
+    "MD5Digest": (HASH, "MD5", "BouncyCastle"),
+    "SHA1Digest": (HASH, "SHA-1", "BouncyCastle"),
+    # Nimbus JOSE: JWK generation
+    "RSAKeyGenerator": (SIG, "RSA (JWK)", "Nimbus JOSE"),
+    "ECKeyGenerator": (SIG, "EC key (JWK)", "Nimbus JOSE"),
+    # Spring Security legacy password encoders
+    "Md5PasswordEncoder": (HASH, "MD5", "password encoder"),
+    "ShaPasswordEncoder": (HASH, "SHA-1", "password encoder"),
+    "LdapShaPasswordEncoder": (HASH, "SHA-1", "password encoder"),
+}
+_BC_PQ = re.compile(
+    r"\b(?:new\s+)?(MLKEM\w*|Kyber\w*|MLDSA\w*|Dilithium\w*|SLHDSA\w*|SPHINCSPlus\w*)"
+    r"(?:KeyPairGenerator|Generator|Extractor|Signer|Parameters)\b"
+)
+# `new X(` in Java, plain `X(` in Kotlin
+_BC_RE = re.compile(r"\b(?:new\s+)?(" + "|".join(_BC_CLASSES) + r")\s*[(<]")
+
+_AUTH0_JWT = {
+    "RSA256": "RS256",
+    "RSA384": "RS384",
+    "RSA512": "RS512",
+    "ECDSA256": "ES256",
+    "ECDSA256K": "ES256K",
+    "ECDSA384": "ES384",
+    "ECDSA512": "ES512",
+    "HMAC256": "HS256",
+    "HMAC384": "HS384",
+    "HMAC512": "HS512",
+    "none": "none",
+}
+
+
+def _compared(m: re.Match[str]) -> bool:
+    """``Jwts.SIG.NONE.getId().equals(alg)``: code that checks for (and usually rejects)
+    an algorithm, not code that uses it."""
+    after = m.string[m.end() :]
+    return bool(
+        re.match(r"\s*\.(?:getId|getName|equals|name)\b", after)
+        or re.search(r"==|!=|\bequals(?:IgnoreCase)?\s*\(", m.string)
+    )
+
+
+def _tls_list_context(line: str) -> bool:
+    """OkHttp ``tlsVersions(TlsVersion.TLS_1_0, ...)``, on one line or one entry per line."""
+    return "tlsVersions" in line or re.fullmatch(r"\s*TlsVersion\.\w+\s*,\s*", line) is not None
+
+
+def _one(t: tuple | None) -> list[tuple]:
+    return [t] if t else []
+
+
+JVM_PATTERNS: list[tuple[re.Pattern[str], str, Callable[[re.Match[str]], list[tuple]]]] = [
+    (
+        re.compile(rf"\b(?:KeyPairGenerator|KeyFactory)\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:KeyPairGenerator.getInstance",
+        lambda m: _one(_jca_key(m.group(1))),
+    ),
+    (
+        re.compile(rf"\bKeyAgreement\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:KeyAgreement.getInstance",
+        lambda m: _one(_jca_agreement(m.group(1))),
+    ),
+    (
+        re.compile(rf"\bKEM\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:KEM.getInstance",
+        lambda m: _one(_jca_kem(m.group(1))),
+    ),
+    (
+        re.compile(rf"\bSignature\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:Signature.getInstance",
+        lambda m: _jca_signature(m.group(1)),
+    ),
+    (
+        re.compile(rf"\bCipher\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:Cipher.getInstance",
+        lambda m: _jca_cipher(m.group(1)),
+    ),
+    (
+        re.compile(rf"\bMessageDigest\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:MessageDigest.getInstance",
+        lambda m: _one(_jca_digest(m.group(1))),
+    ),
+    (
+        # Apache Commons Codec / Spring DigestUtils, Guava Hashing
+        re.compile(
+            r"\b(?:DigestUtils\.(md5|md2|sha1|sha)(?:Hex|DigestAsHex|Digest)?|Hashing\.(md5|sha1))\s*\("
+        ),
+        "jvm:DigestUtils",
+        lambda m: [(HASH, "MD5" if (m.group(1) or m.group(2)).startswith("md") else "SHA-1", "")],
+    ),
+    (
+        re.compile(rf"\bSSLContext\.getInstance\s*\(\s*{_JS_STR}"),
+        "jvm:SSLContext.getInstance",
+        lambda m: (
+            [(TLS, _JVM_OLD_TLS_NAME[m.group(1)], "SSLContext protocol")]
+            if m.group(1) in _JVM_OLD_TLS_NAME
+            else []
+        ),
+    ),
+    (
+        re.compile(r"\b(?:TlsVersion\.(TLS_1_0|TLS_1_1|SSL_3_0))\b"),
+        "jvm:okhttp.TlsVersion",
+        lambda m: (
+            [
+                (
+                    TLS,
+                    {"TLS_1_0": "TLS 1.0", "TLS_1_1": "TLS 1.1", "SSL_3_0": "SSL 3.0"}[m.group(1)],
+                    "",
+                )
+            ]
+            if _tls_list_context(m.string)
+            else []
+        ),
+    ),
+    (_BC_RE, "jvm:new", lambda m: [_BC_CLASSES[m.group(1)]]),
+    (_BC_PQ, "jvm:pq-class", lambda m: _one(_pq_name(m.group(1)))),
+    (
+        # jjwt SignatureAlgorithm.RS256 / Jwts.SIG.ES256; Nimbus JWSAlgorithm / JWEAlgorithm
+        re.compile(
+            r"\b(?:SignatureAlgorithm|JWSAlgorithm|JWEAlgorithm|Jwts\.SIG|Jwts\.KEY)\.([A-Za-z]\w*)\b"
+        ),
+        "jvm:jwt-algorithm",
+        lambda m: [] if _compared(m) else _one(jwt_alg(m.group(1).replace("_", "-"))),
+    ),
+    (
+        re.compile(r"\bAlgorithm\.(" + "|".join(_AUTH0_JWT) + r")\s*\("),
+        "jvm:auth0.Algorithm",
+        lambda m: _one(jwt_alg(_AUTH0_JWT[m.group(1)])),
+    ),
+    (
+        re.compile(r"\b(?:new\s+)?PlainJWT\s*\(|\.parseClaimsJwt\s*\(|\.parseUnsecuredClaims\s*\("),
+        "jvm:jwt-unsigned",
+        lambda m: [(JWT, 'JWT alg "none" (unsigned token accepted)', "")],
+    ),
+]
+
+
+def detect_jvm(text: str) -> list[Hit]:
+    """Java, Kotlin and Scala sources."""
+    hits = []
+    for no, line in enumerate(text.splitlines(), 1):
+        if _is_comment(line, ("//", "*", "/*")):
+            continue
+        for pattern, detector, decide in JVM_PATTERNS:
+            for m in pattern.finditer(line):
+                for out in decide(m):
+                    rule, algo, note, *extra = out
+                    hits.append(
+                        Hit(
+                            rule,
+                            algo,
+                            detector,
+                            no,
+                            redact(line),
+                            note,
+                            **(extra[0] if extra else {}),
+                        )
+                    )
+        # sslSocket.setEnabledProtocols(new String[]{"TLSv1", ...}) / arrayOf(...)
+        if re.search(r"\b(?:setEnabledProtocols|enabledProtocols|setProtocols)\b", line):
+            old = [_JVM_OLD_TLS_NAME[t] for t in _JVM_OLD_TLS.findall(line)]
+            if old:
+                hits.append(
+                    Hit(
+                        TLS,
+                        ", ".join(dict.fromkeys(old)),
+                        "jvm:setEnabledProtocols",
+                        no,
+                        redact(line),
+                        "",
+                    )
+                )
+    return _dedupe(hits)
+
+
+# --- JVM server config: Spring Boot, Tomcat, Jetty, Netty (properties, YAML, XML) -----
+
+_JVM_CONF_PROTOCOLS = re.compile(
+    r"""(?ix)\b(enabled[-_]?protocols|sslEnabledProtocols|ssl[-_.]?protocols?|
+    tls[-_.]?protocols?|protocols)\s*[:=]\s*["']?([^"'\n<>]+)"""
+)
+_JVM_CONF_CIPHERS = re.compile(
+    r"""(?ix)\b(ciphers|cipher[-_]?suites|ciphersuites|enabled[-_]?cipher[-_]?suites)\s*[:=]\s*["']?([^"'\n<>]+)"""
+)
+_CONF_TLS_TOKEN = re.compile(r"\b(SSLv2|SSLv3|TLSv1(?![.\d])|TLSv1\.1)\b")
+
+
+def detect_jvm_config(text: str) -> list[Hit]:
+    hits = []
+    for no, line in enumerate(text.splitlines(), 1):
+        if _is_comment(line, ("#", "!", "<!--", "//")):
+            continue
+        m = _JVM_CONF_PROTOCOLS.search(line)
+        if m:
+            old = [_JVM_OLD_TLS_NAME[t] for t in _CONF_TLS_TOKEN.findall(m.group(2))]
+            if old:
+                hits.append(
+                    Hit(
+                        TLS,
+                        ", ".join(dict.fromkeys(old)),
+                        "conf:jvm.enabled-protocols",
+                        no,
+                        redact(line),
+                        "",
+                    )
+                )
+        m = _JVM_CONF_CIPHERS.search(line)
+        if m:
+            toks = _tokens(m.group(2))
+            weak = [
+                t
+                for t in toks
+                if re.search(r"RC4|_DES_|3DES|DES40|_NULL_|EXPORT|_anon_", t, re.I)
+                and not t.startswith(("!", "-"))
+            ]
+            if weak:
+                hits.append(
+                    Hit(
+                        CIPHER,
+                        ", ".join(weak[:4]),
+                        "conf:jvm.ciphers",
+                        no,
+                        redact(line),
+                        "",
+                    )
+                )
+            rsa_kex = [t for t in toks if re.match(r"(?:TLS|SSL)_RSA_WITH_", t)]
+            if rsa_kex:
+                hits.append(
+                    Hit(
+                        KEX,
+                        "TLS_RSA_* suites (static RSA key exchange)",
+                        "conf:jvm.ciphers",
+                        no,
+                        redact(line),
+                        "no forward secrecy, recorded traffic decryptable once the key is broken",
+                    )
+                )
+    return hits
+
+
+_JVM_CONF_HINT = re.compile(
+    r"enabled[-_]?protocols|sslEnabledProtocols|ssl[-_.]?protocol|tls[-_.]?protocol"
+    r"|server\.ssl\.|cipher[-_]?suites|\bciphers\s*[:=]",
+    re.I,
+)
+
+
+def is_jvm_config(rel_path: str, text: str) -> bool:
+    p = PurePosixPath(rel_path)
+    return p.suffix.lower() in (".properties", ".yml", ".yaml", ".xml") and bool(
+        _JVM_CONF_HINT.search(text)
+    )

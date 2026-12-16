@@ -40,7 +40,8 @@ CODE_RULES: dict[str, CodeRule] = {
             "secret. Move to a hybrid key exchange (X25519 + ML-KEM-768, FIPS 203): in "
             "TLS by upgrading the library (OpenSSL >= 3.5, Go >= 1.24, recent "
             "BoringSSL/AWS-LC) rather than writing your own; for custom protocols via a "
-            "vetted ML-KEM implementation.",
+            'vetted ML-KEM implementation (in Java: javax.crypto.KEM "ML-KEM" from JDK 24, '
+            "or BouncyCastle).",
         ),
         CodeRule(
             SIG,
@@ -102,12 +103,15 @@ CODE_RULES: dict[str, CodeRule] = {
         ),
         CodeRule(
             CIPHER,
-            "Legacy cipher: {algos}",
+            "Legacy cipher or mode: {algos}",
             Severity.MEDIUM,
             QuantumRisk.LOW,
             "DES, 3DES (64-bit blocks, Sweet32), RC4 (biased keystream) and Blowfish are "
-            "broken or deprecated classically.",
-            "Use AES-256-GCM or ChaCha20-Poly1305. AES-256 also keeps a comfortable "
+            "broken or deprecated classically. ECB mode leaks patterns: equal plaintext "
+            'blocks give equal ciphertext blocks (in Java, Cipher.getInstance("AES") is '
+            "AES/ECB).",
+            "Use AES-256-GCM or ChaCha20-Poly1305 (always name the mode, e.g. "
+            '"AES/GCM/NoPadding"). AES-256 also keeps a comfortable '
             "margin against Grover's algorithm.",
         ),
         CodeRule(

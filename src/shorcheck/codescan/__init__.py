@@ -62,8 +62,10 @@ LIMITATIONS = [
     "findings describe what the library offers, not what anyone deploys.",
     "Test, example and documentation code is tagged by its path; test findings are "
     "left out of the summary counts unless --include-tests is given.",
-    "Python is parsed with ast (precise); JavaScript/TypeScript, Go and configuration "
-    "files are matched line by line with regular expressions (less precise).",
+    "Python is parsed with ast (precise); JavaScript/TypeScript, Go, Java, Kotlin, "
+    "Scala and configuration files are matched line by line with regular expressions "
+    "(less precise). Other languages (C#, PHP, Ruby, Swift, C/C++, Rust) only get the "
+    "generic checks: committed private keys, database TLS settings and server config.",
     "Dependencies are not scanned (vendored folders and node_modules are skipped), "
     "and nothing from the repository is executed or installed.",
 ]
@@ -82,6 +84,8 @@ def detect_file(rel_path: str, text: str, language: str) -> tuple[list[Hit], str
         hits += rx.detect_js(text)
     elif language == "go":
         hits += rx.detect_go(text)
+    elif language in ("java", "kotlin", "scala"):
+        hits += rx.detect_jvm(text)
     else:
         kind = rx.config_kind(rel_path, text)
         if kind == "ssh":
@@ -90,6 +94,8 @@ def detect_file(rel_path: str, text: str, language: str) -> tuple[list[Hit], str
             hits += rx.detect_terraform(text)
         elif kind == "nginx":
             hits += rx.detect_nginx(text)
+        elif kind == "jvm":
+            hits += rx.detect_jvm_config(text)
     # Every text file: committed private keys and database URLs.
     hits += rx.detect_private_keys(text)
     hits += rx.detect_db_urls(text)

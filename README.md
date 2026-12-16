@@ -273,7 +273,7 @@ one that uses the default `*.cloudfront.net` certificate.
 
 Files are read as text. Nothing from the repository is imported, built, executed
 or installed. Skipped: `.git`, `node_modules`, `.venv`/`venv`, `dist`, `build`,
-`vendor`, `third_party` and similar folders, minified bundles, binary files and
+`vendor`, `third_party`, Maven/Gradle `target`/`.gradle` and similar folders, minified bundles, binary files and
 files over 1 MB. Findings in test folders/files are tagged `test` and left out of
 the summary counts; examples and docs are tagged `example`. Owners come from
 `--owner` or the repository's `CODEOWNERS`.
@@ -283,6 +283,8 @@ the summary counts; examples and docs are tagged `example`. Owners come from
 | Python | syntax tree (`ast`), calls resolved through the file's imports | `cryptography` (RSA/EC/DSA/DH keys, ECDH, X25519/X448, Ed25519, OAEP, PKCS#1 v1.5 encrypt vs. sign, MD5/SHA-1, 3DES/RC4), PyCryptodome (`RSA/ECC/DSA`, `PKCS1_OAEP`, signatures, DES/3DES/RC4), `paramiko` key classes, PyJWT / python-jose `algorithm(s)=`, `verify_signature: False`, `hashlib.md5/sha1` (with `usedforsecurity=False` and cache/checksum context noted), `ssl.PROTOCOL_TLSv1*` and `minimum_version` below 1.2; positive: liboqs `oqs.KeyEncapsulation/Signature`, pyca ML-KEM |
 | JavaScript / TypeScript | line patterns | Node `crypto` (`generateKeyPair('rsa'\|'ec'\|...)`, `createECDH`, `createDiffieHellman`, `createSign`, `publicEncrypt`, `createHash('md5'\|'sha1')`, DES/RC4 ciphers), `tls` `minVersion`/`secureProtocol` below TLS 1.2, WebCrypto algorithm names, `jsonwebtoken` / `jose` algorithms (incl. `ECDH-ES`, `RSA-OAEP`, `'none'`, `UnsecuredJWT`); positive: ML-KEM / ML-DSA names |
 | Go | imports and line patterns | `crypto/rsa`, `ecdsa`, `ed25519`, `dsa`, `elliptic`, `ecdh`, `x/crypto/curve25519`, `md5`, `sha1`, `des`, `rc4`; `rsa.EncryptOAEP` (key transport); `tls.Config` `MinVersion` below TLS 1.2 and `CurvePreferences` without the hybrid; golang-jwt signing methods; positive: `crypto/mlkem`, `tls.X25519MLKEM768`, CIRCL ML-KEM/ML-DSA |
+| Java / Kotlin / Scala | line patterns | JCA with a literal algorithm: `KeyPairGenerator`/`KeyFactory` (RSA, EC, DSA, Ed25519, X25519, DH), `KeyAgreement` (ECDH, DH, XDH), `Signature` (`SHA256withRSA`, `SHA1withECDSA`: the SHA-1 is flagged too), `Cipher` (`RSA/...` = key transport, DES/3DES/RC4/Blowfish, `AES` alone or `AES/ECB`), `MessageDigest` MD5/SHA-1, `SSLContext.getInstance("TLSv1")`, `setEnabledProtocols` below TLS 1.2; Commons Codec/Spring `DigestUtils`, Guava `Hashing.md5/sha1`; BouncyCastle engines and generators; OkHttp `tlsVersions(TlsVersion.TLS_1_0)`; JWT: jjwt `SignatureAlgorithm`/`Jwts.SIG`, Nimbus `JWSAlgorithm`/`JWEAlgorithm`/`PlainJWT`, auth0 `Algorithm.RSA256(...)`/`none()`; positive: `KEM.getInstance("ML-KEM")`, ML-DSA, BouncyCastle ML-KEM/ML-DSA/SLH-DSA. Maven/Gradle `src/test/...` and `*Test.java`/`*Test.kt` are test code |
+| Spring Boot / Tomcat / Jetty config | line patterns (`.properties`, `.yml`, `.xml`) | `server.ssl.enabled-protocols`, `sslEnabledProtocols`, `ssl.protocol` allowing SSLv3, TLS 1.0, TLS 1.1; `ciphers` with RC4/DES/NULL/EXPORT suites or static-RSA `TLS_RSA_WITH_*` suites |
 | nginx / Apache | line patterns | `ssl_protocols` / `SSLProtocol` allowing SSLv3, TLS 1.0, TLS 1.1; weak `ssl_ciphers`; `ssl_ecdh_curve` with or without `X25519MLKEM768` |
 | `sshd_config` / `ssh_config` | line patterns | `KexAlgorithms` without (or with) `mlkem768x25519` / `sntrup761x25519`, `HostKeyAlgorithms`, legacy `Ciphers` |
 | Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive) |
@@ -293,7 +295,7 @@ Evidence for each finding: repository, commit SHA, file:line, a redacted snippet
 and long base64/hex strings are replaced), the detector id and a command to
 reproduce it.
 
-**Limitations.** Detection is pattern-based: an algorithm chosen at runtime
+**Limitations.** Other languages (C#, PHP, Ruby, Swift, C/C++, Rust) only get the generic checks in the last row. Detection is pattern-based: an algorithm chosen at runtime
 (from a variable or config) is not seen, and there is no data-flow analysis.
 A finding shows that code *can* use an algorithm, not what the key protects. In
 a crypto library's own repository, most findings describe what the library

@@ -8,6 +8,9 @@ https://github.com/jpadilla/pyjwt                      # Python JWT library: RS*
 https://github.com/paramiko/paramiko                   # Python SSH: DH/ECDH key exchange, RSA/ECDSA/Ed25519 keys, test keys
 https://github.com/auth0/node-jsonwebtoken             # Node JWT library: algorithms lists, 'none'
 https://github.com/panva/jose                          # JS JOSE: ECDH-ES, RSA-OAEP, WebCrypto, UnsecuredJWT
+https://github.com/jwtk/jjwt                           # Java JWT library: Jwts.SIG / SignatureAlgorithm, NONE checks (must not be findings)
+https://github.com/auth0/java-jwt                      # Java JWT: Algorithm.RSA256 / ECDSA256 / none(), test keys
+https://github.com/square/okhttp                       # Kotlin HTTP client: TlsVersion lists, COMPATIBLE_TLS, KeyFactory in tests
 
 # post-quantum positive cases
 https://github.com/open-quantum-safe/liboqs-python     # Python liboqs wrapper: oqs.KeyEncapsulation / oqs.Signature
@@ -18,6 +21,7 @@ https://github.com/miguelgrinberg/microblog            # Flask tutorial app
 https://github.com/django/djangoproject.com            # Django: the djangoproject.com website
 https://github.com/gothinkster/node-express-realworld-example-app  # Express + jsonwebtoken API
 https://github.com/gothinkster/golang-gin-realworld-example-app    # Go (gin) web service with JWT
+https://github.com/spring-projects/spring-petclinic    # Spring Boot app with no crypto of its own (expect 0 findings)
 
 # infrastructure / configuration
 https://github.com/terraform-aws-modules/terraform-aws-alb  # Terraform: aws_lb_listener ssl_policy
