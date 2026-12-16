@@ -10,3 +10,9 @@ reports/
 # IDE settings
 .idea/
 .vscode/
+
+# shorcheck reports written into the repo (may hold live scan results)
+shorcheck-*.html
+shorcheck-*.md
+shorcheck-*.json
+shorcheck-*.sarif
