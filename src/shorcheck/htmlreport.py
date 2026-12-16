@@ -380,6 +380,7 @@ td .ok,td .bad{white-space:nowrap}.na{color:var(--text-3)}
 .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 .chip{border:1px solid var(--line);background:var(--surface);color:var(--text-2);border-radius:999px;
 padding:4px 11px;font:inherit;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.chip[hidden]{display:none}
 .chip[aria-pressed="true"]{border-color:var(--text);color:var(--text);background:var(--surface-2)}
 .chip .c{font-variant-numeric:tabular-nums;color:var(--text-3)}
 input.search{flex:1;min-width:200px;border:1px solid var(--line);background:var(--surface);color:var(--text);
@@ -665,7 +666,10 @@ function draw(){
     (!state.q || [f.rule, f.title, f.where, f.algorithm, f.owner, f.asset].join(" ").toLowerCase().includes(state.q)));
   rows.sort((a, b) => SEV.indexOf(a.severity) - SEV.indexOf(b.severity) || RISK.indexOf(a.risk) - RISK.indexOf(b.risk) || a.n - b.n);
   shown.textContent = `${rows.length} shown`;
-  if (!rows.length) { list.append(el("div", {class:"row empty", style:"cursor:default"}, "No findings match.")); return; }
+  if (!rows.length) {
+    const msg = D.findings.length ? "No findings match these filters." : "No findings.";
+    list.append(el("div", {class:"row empty", style:"cursor:default"}, msg)); return;
+  }
   for (const f of rows) {
     const tags = [];
     if (f.baseline === "new") tags.push(el("span", {class:"tag new"}, "new"));
