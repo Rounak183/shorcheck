@@ -3,7 +3,7 @@
 # request annotations) plus a Markdown summary on the workflow run.
 #
 #   - uses: actions/checkout@v4
-#   - uses: Rounak183/shorcheck@v0.14.1
+#   - uses: Rounak183/shorcheck@v0.14.2
 #     with:
 #       fail-on: high
 #       # In pull requests, fail only on findings the pull request adds:

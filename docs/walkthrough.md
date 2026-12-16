@@ -26,10 +26,10 @@ Each finding has two scores:
 ```bash
 brew install pipx && pipx ensurepath          # once, then open a new terminal tab
 pipx install "shorcheck[gcp,aws]"
-shorcheck --version                           # shorcheck 0.14.1
+shorcheck --version                           # shorcheck 0.14.2
 ```
 
-Upgrading: `pipx install --force "shorcheck[gcp,aws]==0.14.1" --pip-args="--no-cache-dir"`.
+Upgrading: `pipx install --force "shorcheck[gcp,aws]==0.14.2" --pip-args="--no-cache-dir"`.
 
 ## 2. Try it on a public repo
 
@@ -106,7 +106,7 @@ shorcheck . --out before.json
 shorcheck . --baseline before.json
 ```
 
-**In GitHub Actions:** add `- uses: Rounak183/shorcheck@v0.14.1` with
+**In GitHub Actions:** add `- uses: Rounak183/shorcheck@v0.14.2` with
 `fail-on: high` to a workflow; see the README for the full example.
 
 ## Questions worth answering while you test
