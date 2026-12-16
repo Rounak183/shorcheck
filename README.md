@@ -175,7 +175,7 @@ jobs:
       security-events: write   # to upload SARIF
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.11.0
+      - uses: Rounak183/shorcheck@v0.12.0
         with:
           fail-on: high          # optional: fail the job on high or critical findings
           # optional: in pull requests, fail only on what the pull request adds
