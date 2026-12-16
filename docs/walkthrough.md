@@ -37,10 +37,10 @@ Every finding has **two scores**, and they mean different things:
 ```bash
 brew install pipx && pipx ensurepath      # once; then open a new terminal tab
 pipx install "shorcheck[gcp,aws]"         # the extras add Google Cloud and AWS support
-shorcheck --version                       # shorcheck 0.12.0
+shorcheck --version                       # shorcheck 0.13.0
 ```
 
-Already installed? `pipx install --force "shorcheck[gcp,aws]==0.12.0" --pip-args="--no-cache-dir"`
+Already installed? `pipx install --force "shorcheck[gcp,aws]==0.13.0" --pip-args="--no-cache-dir"`
 (the `--no-cache-dir` stops pip from using a stale package list right after a release).
 
 Make a folder for the reports and work from there:
@@ -314,7 +314,7 @@ jobs:
     permissions: { contents: read, security-events: write }
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.12.0
+      - uses: Rounak183/shorcheck@v0.13.0
         with:
           fail-on: high
           baseline-ref: ${{ github.event.pull_request.base.sha }}
