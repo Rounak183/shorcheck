@@ -58,6 +58,12 @@ PERMISSIONS = [
     "rds:DescribeDBParameters",
     "rds:DescribeDBClusterParameters",
     "ec2:DescribeKeyPairs",
+    "s3:ListAllMyBuckets",
+    "s3:GetBucketLocation",
+    "s3:GetBucketPolicy",
+    "s3:GetEncryptionConfiguration",
+    "dynamodb:ListTables",
+    "dynamodb:DescribeTable",
 ]
 
 _TLS = {
@@ -85,6 +91,7 @@ class Context:
     regions: list[str]
     ts: str = field(default_factory=utc_now)
     status: dict[str, dict[str, Any]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def aid(self, region: str, kind: str, name: str) -> str:
         return f"aws:{self.account}:{region}:{kind}:{name}"
@@ -1099,6 +1106,183 @@ def collect_rds(ctx: Context, region: str) -> list[Asset]:
     return out
 
 
+# --------------------------------------------------------------------------- S3
+
+_S3_CAP = 500  # buckets per scan; more are counted, not read
+_S3_SSE = {
+    "AES256": "SSE-S3 (AES-256)",
+    "aws:kms": "SSE-KMS (AES-256)",
+    "aws:kms:dsse": "DSSE-KMS (AES-256, two layers)",
+}
+
+
+def s3_policy_tls(policy: Any) -> tuple[bool, str | None]:
+    """(TLS required, minimum TLS version required) from a bucket policy document.
+
+    TLS is required by a Deny statement with ``aws:SecureTransport`` = false; a
+    minimum version by a Deny with ``NumericLessThan`` on ``s3:TlsVersion``.
+    """
+    import json
+
+    if isinstance(policy, str):
+        try:
+            policy = json.loads(policy)
+        except ValueError:
+            return False, None
+    stmts = (policy or {}).get("Statement") or []
+    if isinstance(stmts, dict):
+        stmts = [stmts]
+    tls, min_tls = False, None
+    for st in stmts:
+        if str(st.get("Effect", "")).lower() != "deny":
+            continue
+        for op, cond in (st.get("Condition") or {}).items():
+            for key, value in (cond or {}).items():
+                values = value if isinstance(value, list) else [value]
+                k = key.lower()
+                if (
+                    op.lower() == "bool"
+                    and k == "aws:securetransport"
+                    and any(str(v).lower() == "false" for v in values)
+                ):
+                    tls = True
+                if op.lower().startswith("numericlessthan") and k == "s3:tlsversion":
+                    try:
+                        found = max(float(v) for v in values)
+                    except ValueError:
+                        continue
+                    if min_tls is None or found > float(min_tls):
+                        min_tls = str(found)
+    return tls, min_tls
+
+
+def _bucket_region(c: AwsClient, name: str) -> str:
+    loc = c.call("s3", GLOBAL_API_REGION, "get_bucket_location", Bucket=name)
+    region = loc.get("LocationConstraint") or "us-east-1"
+    return "eu-west-1" if region == "EU" else region
+
+
+def collect_s3(ctx: Context, region: str) -> list[Asset]:
+    c = ctx.client
+    buckets = c.call("s3", GLOBAL_API_REGION, "list_buckets").get("Buckets") or []
+    out = []
+    for b in buckets[:_S3_CAP]:
+        name = b["Name"]
+        try:
+            where = _bucket_region(c, name)
+        except ApiError:
+            where = "unknown"
+        if ctx.regions and where not in ctx.regions and where != "unknown":
+            continue
+        api_region = where if where != "unknown" else GLOBAL_API_REGION
+        result: dict[str, Any] = {"status": "ok", "region": where}
+        try:
+            doc = c.call("s3", api_region, "get_bucket_policy", Bucket=name).get("Policy")
+            tls, min_tls = s3_policy_tls(doc)
+            result["policy"] = "present"
+        except ApiError as exc:
+            if exc.code == "NoSuchBucketPolicy":
+                tls, min_tls = False, None
+                result["policy"] = "none"
+            else:
+                tls, min_tls = None, None
+                result["policy"] = f"not readable ({exc.kind})"
+        result.update(tls_required=tls, min_tls_required=min_tls)
+        try:
+            enc = c.call("s3", api_region, "get_bucket_encryption", Bucket=name)
+            rules = (enc.get("ServerSideEncryptionConfiguration") or {}).get("Rules") or [{}]
+            alg = (rules[0].get("ApplyServerSideEncryptionByDefault") or {}).get("SSEAlgorithm", "")
+            sse = _S3_SSE.get(alg, alg or "SSE-S3 (AES-256)")
+        except ApiError:
+            sse = "SSE-S3 (AES-256)"  # the default for every bucket since January 2023
+        result["encryption"] = sse
+        ev = ctx.evidence(
+            "aws:s3.GetBucketPolicy",
+            f"s3://{name}",
+            result,
+            f"aws s3api get-bucket-policy --bucket {name}" + _profile_flag(ctx),
+        )
+        out.append(
+            Asset(
+                id=ctx.aid(where, "s3", name),
+                type=AssetType.STORAGE,
+                name=f"S3 bucket {name} ({where})",
+                owner=ctx.owner,
+                evidence=[ev],
+                properties=ctx.base_props(
+                    where,
+                    service="s3",
+                    bucket=name,
+                    tls_required=tls,
+                    min_tls_required=min_tls,
+                    encryption=sse,
+                ),
+                crypto_uses=[
+                    CryptoUse(
+                        algorithm="AES-256",
+                        purpose=Purpose.SYMMETRIC,
+                        protocol=f"S3 at rest: {sse}",
+                        key_size=256,
+                        quantum_risk=QuantumRisk.LOW,
+                        evidence=[ev],
+                    )
+                ],
+            )
+        )
+    if len(buckets) > _S3_CAP:
+        ctx.notes.append(f"S3: {len(buckets)} buckets, only the first {_S3_CAP} were read.")
+    return out
+
+
+# --------------------------------------------------------------------------- DynamoDB
+
+_DDB_CAP = 200  # tables per region
+
+
+def collect_dynamodb(ctx: Context, region: str) -> list[Asset]:
+    c = ctx.client
+    out = []
+    names = list(c.pages("dynamodb", region, "list_tables", "TableNames"))
+    for name in names[:_DDB_CAP]:
+        table = c.call("dynamodb", region, "describe_table", TableName=name).get("Table") or {}
+        sse = table.get("SSEDescription") or {}
+        if sse.get("SSEType") == "KMS":
+            key = (sse.get("KMSMasterKeyArn") or "").rsplit("/", 1)[-1]
+            enc = f"KMS key {key}" if key else "AWS managed KMS key"
+        else:
+            enc = "AWS owned key"
+        ev = ctx.evidence(
+            "aws:dynamodb.DescribeTable",
+            f"{region}/{name}",
+            {"status": "ok", "encryption": enc, "TableStatus": table.get("TableStatus")},
+            f"aws dynamodb describe-table --table-name {name} --region {region}"
+            + _profile_flag(ctx),
+        )
+        out.append(
+            Asset(
+                id=ctx.aid(region, "dynamodb", name),
+                type=AssetType.STORAGE,
+                name=f"DynamoDB table {name} ({region})",
+                owner=ctx.owner,
+                evidence=[ev],
+                properties=ctx.base_props(region, service="dynamodb", table=name, encryption=enc),
+                crypto_uses=[
+                    CryptoUse(
+                        algorithm="AES-256",
+                        purpose=Purpose.SYMMETRIC,
+                        protocol=f"DynamoDB at rest: {enc}",
+                        key_size=256,
+                        quantum_risk=QuantumRisk.LOW,
+                        evidence=[ev],
+                    )
+                ],
+            )
+        )
+    if len(names) > _DDB_CAP:
+        ctx.notes.append(f"DynamoDB {region}: {len(names)} tables, first {_DDB_CAP} read.")
+    return out
+
+
 # --------------------------------------------------------------------------- EC2 key pairs
 
 
@@ -1161,6 +1345,8 @@ COLLECTORS: dict[str, tuple[Collector, bool]] = {
     "kms": (collect_kms, True),
     "rds": (collect_rds, True),
     "ec2-key-pairs": (collect_ec2_key_pairs, True),
+    "s3": (collect_s3, False),
+    "dynamodb": (collect_dynamodb, True),
 }
 
 

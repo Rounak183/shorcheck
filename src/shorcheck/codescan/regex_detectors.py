@@ -585,7 +585,110 @@ def detect_terraform(text: str) -> list[Hit]:
                         "post-quantum hybrid TLS policy",
                     )
                 )
+        else:
+            hits += _tf_aws_data(block_type, start, body, lines)
     return hits
+
+
+_TF_TLS_OFF = {"rds.force_ssl": ("0",), "require_secure_transport": ("0", "off", "false")}
+_KMS_KEX_USAGE = ("ENCRYPT_DECRYPT", "KEY_AGREEMENT")
+
+
+def _tf_aws_data(block_type: str, start: int, body, lines) -> list[Hit]:
+    """S3, DynamoDB, RDS, KMS and ACM settings in Terraform."""
+    hits = []
+
+    def hit(rule, alg, no, note="", **kw):
+        return Hit(rule, alg, f"tf:{block_type}", no, redact(lines[no - 1]), note, **kw)
+
+    if block_type in ("aws_db_parameter_group", "aws_rds_cluster_parameter_group"):
+        for i, (_no, line) in enumerate(body):
+            m = re.match(r'\s*name\s*=\s*"(rds\.force_ssl|require_secure_transport)"', line)
+            if not m:
+                continue
+            for vno, vline in body[i + 1 : i + 4]:
+                v = re.match(r'\s*value\s*=\s*"?([^"\s]+)"?', vline)
+                if v:
+                    if v.group(1).lower() in _TF_TLS_OFF[m.group(1)]:
+                        hits.append(
+                            hit(
+                                DB,
+                                f"{m.group(1)} = {v.group(1)}",
+                                vno,
+                                "RDS accepts connections without TLS",
+                            )
+                        )
+                    break
+    elif block_type in ("aws_db_instance", "aws_rds_cluster", "aws_rds_cluster_instance"):
+        ca = _tf_attr(body, "ca_cert_identifier")
+        if ca:
+            alg = "ECDSA" if "ecc" in ca[1] else "RSA"
+            hits.append(
+                hit(
+                    None,
+                    f"{alg} (RDS server CA {ca[1]})",
+                    ca[0],
+                    "server certificate CA: classical, AWS's to replace",
+                    purpose=Purpose.CERTIFICATE,
+                    quantum_risk=QuantumRisk.MEDIUM,
+                )
+            )
+    elif block_type == "aws_kms_key":
+        spec = _tf_attr(body, "customer_master_key_spec") or _tf_attr(body, "key_spec")
+        usage = _tf_attr(body, "key_usage")
+        if spec and not spec[1].startswith(("SYMMETRIC", "HMAC")):
+            u = usage[1] if usage else "ENCRYPT_DECRYPT"
+            if spec[1].startswith("ML_DSA"):
+                hits.append(
+                    hit(
+                        PQ,
+                        spec[1],
+                        spec[0],
+                        "post-quantum KMS signing key",
+                        purpose=Purpose.SIGNATURE,
+                    )
+                )
+            elif u in _KMS_KEX_USAGE:
+                hits.append(hit(KEX, f"{spec[1]} ({u})", spec[0], "KMS key"))
+            else:
+                hits.append(hit(SIG, f"{spec[1]} ({u})", spec[0], "KMS key"))
+    elif block_type == "aws_acm_certificate":
+        alg = _tf_attr(body, "key_algorithm")
+        if alg:
+            hits.append(hit(SIG, f"{alg[1]} (ACM certificate)", alg[0], "certificate key"))
+    elif block_type == "aws_s3_bucket":
+        hits.append(
+            hit(
+                None,
+                "AES-256 (S3 at rest)",
+                start,
+                "encrypted at rest by default",
+                purpose=Purpose.SYMMETRIC,
+                quantum_risk=QuantumRisk.LOW,
+            )
+        )
+    elif block_type == "aws_dynamodb_table":
+        hits.append(
+            hit(
+                None,
+                "AES-256 (DynamoDB at rest)",
+                start,
+                "encrypted at rest by default",
+                purpose=Purpose.SYMMETRIC,
+                quantum_risk=QuantumRisk.LOW,
+            )
+        )
+    return hits
+
+
+def tf_s3_buckets(text: str) -> list[tuple[int, str, str]]:
+    """(line, resource name, line text) of every aws_s3_bucket resource."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        m = re.match(r'\s*resource\s+"aws_s3_bucket"\s+"([^"]+)"', line)
+        if m:
+            out.append((n, m.group(1), line))
+    return out
 
 
 def _tf_blocks(lines: list[str]):

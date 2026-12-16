@@ -431,8 +431,43 @@ def _respond(service: str, region: str, op: str, kw: dict):
                 {"KeyName": "ops", "KeyType": "ed25519", "CreateTime": NOW - dt.timedelta(days=10)},
             ]
         }
+    if key == ("s3", "list_buckets"):
+        return {"Buckets": [{"Name": "open-data"}, {"Name": "locked"}, {"Name": "us-logs"}]}
+    if key == ("s3", "get_bucket_location"):
+        return {"LocationConstraint": None if kw["Bucket"] == "us-logs" else EU}
+    if key == ("s3", "get_bucket_policy"):
+        if kw["Bucket"] == "open-data":
+            raise ApiError("NoSuchBucketPolicy", "error", "The bucket policy does not exist", op)
+        return {"Policy": json.dumps(TLS_ONLY_POLICY)}
+    if key == ("s3", "get_bucket_encryption"):
+        alg = "aws:kms" if kw["Bucket"] == "locked" else "AES256"
+        return {
+            "ServerSideEncryptionConfiguration": {
+                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": alg}}]
+            }
+        }
+    if key == ("dynamodb", "list_tables"):
+        return {"TableNames": ["orders"] if region == EU else []}
+    if key == ("dynamodb", "describe_table"):
+        return {"Table": {"TableName": kw["TableName"], "TableStatus": "ACTIVE"}}
     raise AssertionError(f"unexpected call {service}.{op} {region} {kw}")
 
+
+TLS_ONLY_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": ["arn:aws:s3:::locked", "arn:aws:s3:::locked/*"],
+            "Condition": {
+                "Bool": {"aws:SecureTransport": "false"},
+                "NumericLessThan": {"s3:TlsVersion": "1.2"},
+            },
+        }
+    ],
+}
 
 LEGACY_PEM = _pem("legacy.demo.test", 60)
 
@@ -518,7 +553,7 @@ class FakeClient:
 
 @pytest.fixture(scope="module")
 def result():
-    return scan_aws(client=FakeClient(), owner="platform")
+    return scan_aws(client=FakeClient(), owner="platform", probe_endpoints=False)
 
 
 def _rules(result):
@@ -663,7 +698,7 @@ def test_cbom(result):
 def test_baseline_across_scans(result, tmp_path):
     path = tmp_path / "b.json"
     path.write_text(result.to_json())
-    again = scan_aws(client=FakeClient(), owner="platform")
+    again = scan_aws(client=FakeClient(), owner="platform", probe_endpoints=False)
     summary = compare(again, json.loads(path.read_text()) | {"_file": str(path)})
     assert (summary["new"], summary["updated"], summary["fixed"]) == (0, 0, [])
 
@@ -760,3 +795,72 @@ def test_s3_website_origin_gets_its_own_rule():
     (f,) = cloudfront_origins(fe)
     assert f.rule_id == "HYG-AWS-CF-ORIGIN-003" and f.severity.value == "medium"
     assert "Origin Access Control" in f.recommendation
+
+
+def test_s3_buckets_and_tls_policy(result):
+    s3 = {
+        a.properties["bucket"]: a
+        for a in result.assets
+        if a.type == AssetType.STORAGE and a.properties["service"] == "s3"
+    }
+    assert set(s3) == {"open-data", "locked", "us-logs"}  # every region by default
+    assert s3["locked"].properties["tls_required"] is True
+    assert s3["locked"].properties["min_tls_required"] == "1.2"
+    assert s3["locked"].properties["encryption"] == "SSE-KMS (AES-256)"
+    assert s3["open-data"].properties["tls_required"] is False
+    assert s3["us-logs"].properties["region"] == US
+    found = [f for f in result.findings if f.rule_id == "HYG-AWS-S3-001"]
+    assert [f.title for f in found] == ["S3 bucket accepts requests without TLS: open-data"]
+    assert "aws:SecureTransport" in found[0].recommendation
+
+
+def test_s3_follows_the_region_selection():
+    res = scan_aws(client=FakeClient(), regions=[EU], only=["s3"], probe_endpoints=False)
+    names = {a.properties.get("bucket") for a in res.assets if a.type == AssetType.STORAGE}
+    assert names == {"open-data", "locked"}
+
+
+def test_s3_policy_parsing():
+    from shorcheck.aws.collectors import s3_policy_tls
+
+    assert s3_policy_tls(json.dumps(TLS_ONLY_POLICY)) == (True, "1.2")
+    allow = {
+        "Statement": {"Effect": "Allow", "Condition": {"Bool": {"aws:SecureTransport": "false"}}}
+    }
+    assert s3_policy_tls(allow) == (False, None)
+    listed = {
+        "Statement": [{"Effect": "Deny", "Condition": {"Bool": {"aws:securetransport": ["false"]}}}]
+    }
+    assert s3_policy_tls(listed) == (True, None)
+    assert s3_policy_tls("not json") == (False, None)
+
+
+def test_dynamodb_tables(result):
+    tables = [
+        a
+        for a in result.assets
+        if a.type == AssetType.STORAGE and a.properties["service"] == "dynamodb"
+    ]
+    assert [a.name for a in tables] == [f"DynamoDB table orders ({EU})"]
+    assert tables[0].crypto_uses[0].quantum_risk.value == "low"
+
+
+def test_service_endpoints_are_probed_once_per_region(monkeypatch):
+    import shorcheck.scanner as scanner
+    from shorcheck.model import ScanResult
+
+    seen = {}
+
+    def fake_scan(tls, ssh, **kw):
+        seen["tls"] = tls
+        return ScanResult("shorcheck", "0", "t0", "t1", [], {}, [], [])
+
+    monkeypatch.setattr(scanner, "scan", fake_scan)
+    res = scan_aws(client=FakeClient(), only=["s3", "dynamodb"])
+    assert seen["tls"] == [
+        ("s3.eu-west-1.amazonaws.com", 443),
+        ("s3.us-east-1.amazonaws.com", 443),
+        ("dynamodb.eu-west-1.amazonaws.com", 443),
+    ]
+    st = next(a for a in res.assets if a.type == AssetType.CLOUD_PROJECT).properties["collectors"]
+    assert st["service-endpoints"]["resources"] == 3

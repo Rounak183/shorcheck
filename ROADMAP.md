@@ -34,6 +34,12 @@ One command for a whole project (`shorcheck .`: code, dependencies, the hostname
 the repo serves and its AWS / Google Cloud account, asking first, in one report
 with a "What was checked" summary): **done in 0.11.0**.
 
+Data in AWS (S3 bucket TLS policies, DynamoDB tables, a live TLS test of the S3 and
+DynamoDB endpoints in use; Terraform checks for S3, RDS parameter groups, KMS key
+specs and ACM key algorithms): **done in 0.12.0**. Next: ElastiCache, OpenSearch,
+MSK and DocumentDB in-transit TLS; the client side (OpenSSL / Go versions in
+Dockerfiles and base images).
+
 ## M2: Google Cloud collectors
 
 **Done in 0.5.0** (`shorcheck gcp`); diff mode (`--baseline`) in 0.6.0. Still

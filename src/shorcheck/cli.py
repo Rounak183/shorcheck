@@ -214,6 +214,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     a.add_argument("--owner", help="team that owns this account (recorded on every item)")
     a.add_argument(
+        "--no-endpoint-check",
+        action="store_true",
+        help="do not test the TLS of the AWS service endpoints in use (S3, DynamoDB)",
+    )
+    a.add_argument(
         "--only",
         action="append",
         metavar="COLLECTOR",
@@ -227,6 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
             "kms",
             "rds",
             "ec2-key-pairs",
+            "s3",
+            "dynamodb",
         ],
         help="run only this collector (repeatable)",
     )
@@ -360,7 +367,11 @@ def main(argv: list[str] | None = None) -> int:
             from .aws import scan_aws
 
             result = scan_aws(
-                profile=args.profile, regions=args.region, owner=args.owner, only=args.only
+                profile=args.profile,
+                regions=args.region,
+                owner=args.owner,
+                only=args.only,
+                probe_endpoints=not args.no_endpoint_check,
             )
             acct = next((a for a in result.assets if a.type.value == "cloud-project"), None)
             name = "aws-" + str(acct.properties.get("account") if acct else "account")

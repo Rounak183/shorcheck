@@ -44,6 +44,7 @@ class AssetType(str, Enum):
     TLS_POLICY = "tls-policy"  # a cloud TLS policy (e.g. a GCP SSL policy)
     LB_FRONTEND = "lb-frontend"  # a load balancer frontend (forwarding rule + proxy)
     DATABASE = "database"  # a managed database instance
+    STORAGE = "storage"  # an object store bucket or a managed table (S3, DynamoDB)
 
 
 class Purpose(str, Enum):

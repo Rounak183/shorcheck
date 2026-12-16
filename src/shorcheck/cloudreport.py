@@ -259,6 +259,38 @@ def render_cloud_markdown(result: ScanResult) -> str:
             _row(add, [d.name, d.properties.get("ssl_mode"), d.properties.get("public_ip"), ca_txt])
         add("")
 
+    stores = [a for a in result.assets if a.type == AssetType.STORAGE]
+    if stores:
+        add("## Storage (S3, DynamoDB)")
+        add("")
+        add("| Resource | TLS required | Minimum TLS required | At rest |")
+        add("|---|---|---|---|")
+        for st in stores:
+            p = st.properties
+            if p.get("service") == "s3":
+                req = {True: "yes", False: "**no**"}.get(p.get("tls_required"), "not readable")
+                min_tls = p.get("min_tls_required") or "not set"
+            else:
+                req, min_tls = "AWS endpoint (see below)", "-"
+            _row(add, [st.name, req, min_tls, p.get("encryption", "")])
+        add("")
+
+    endpoints = [a for a in result.assets if a.type == AssetType.ENDPOINT]
+    if endpoints:
+        add("## AWS service endpoints (TLS tested live)")
+        add("")
+        add("| Endpoint | Post-quantum key exchange | Negotiated |")
+        add("|---|---|---|")
+        for ep in endpoints:
+            pq = next((e for e in ep.evidence if e.method == "tls-pq-hybrid"), None)
+            status = (pq.result.get("status") if pq and pq.ok else "error") if pq else "?"
+            default = next((e for e in ep.evidence if e.method == "tls-default"), None)
+            neg = ""
+            if default and default.ok:
+                neg = f"{default.result.get('version', '')} {default.result.get('cipher', '')}"
+            _row(add, [ep.name, _pq(status == "supported"), neg.strip()])
+        add("")
+
     add("## Limitations")
     add("")
     for item in result.environment.get("limitations", []):

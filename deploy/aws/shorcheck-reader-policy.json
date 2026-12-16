@@ -1,43 +1,50 @@
 {
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "ShorcheckReadOnlyCryptoInventory",
-      "Effect": "Allow",
-      "Action": [
-        "acm:DescribeCertificate",
-        "acm:ListCertificates",
-        "cloudfront:ListDistributions",
-        "ec2:DescribeKeyPairs",
-        "ec2:DescribeRegions",
-        "elasticloadbalancing:DescribeListenerCertificates",
-        "elasticloadbalancing:DescribeListeners",
-        "elasticloadbalancing:DescribeLoadBalancerPolicies",
-        "elasticloadbalancing:DescribeLoadBalancers",
-        "elasticloadbalancing:DescribeSSLPolicies",
-        "iam:GetServerCertificate",
-        "iam:ListServerCertificates",
-        "kms:DescribeKey",
-        "kms:GetKeyRotationStatus",
-        "kms:ListAliases",
-        "kms:ListKeys",
-        "rds:DescribeDBClusterParameters",
-        "rds:DescribeDBClusters",
-        "rds:DescribeDBInstances",
-        "rds:DescribeDBParameters"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ShorcheckApiGatewayDomainNames",
-      "Effect": "Allow",
-      "Action": [
-        "apigateway:GET"
-      ],
-      "Resource": [
-        "arn:aws:apigateway:*::/domainnames",
-        "arn:aws:apigateway:*::/domainnames/*"
-      ]
-    }
-  ]
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ShorcheckReadOnlyCryptoInventory",
+            "Effect": "Allow",
+            "Action": [
+                "acm:DescribeCertificate",
+                "acm:ListCertificates",
+                "apigateway:GET",
+                "cloudfront:ListDistributions",
+                "dynamodb:DescribeTable",
+                "dynamodb:ListTables",
+                "ec2:DescribeKeyPairs",
+                "ec2:DescribeRegions",
+                "elasticloadbalancing:DescribeListenerCertificates",
+                "elasticloadbalancing:DescribeListeners",
+                "elasticloadbalancing:DescribeLoadBalancerPolicies",
+                "elasticloadbalancing:DescribeLoadBalancers",
+                "elasticloadbalancing:DescribeSSLPolicies",
+                "iam:GetServerCertificate",
+                "iam:ListServerCertificates",
+                "kms:DescribeKey",
+                "kms:GetKeyRotationStatus",
+                "kms:ListAliases",
+                "kms:ListKeys",
+                "rds:DescribeDBClusterParameters",
+                "rds:DescribeDBClusters",
+                "rds:DescribeDBInstances",
+                "rds:DescribeDBParameters",
+                "s3:GetBucketLocation",
+                "s3:GetBucketPolicy",
+                "s3:GetEncryptionConfiguration",
+                "s3:ListAllMyBuckets"
+            ],
+            "Resource": "*"
+        },
+        {
+            "Sid": "ShorcheckApiGatewayDomainNames",
+            "Effect": "Allow",
+            "Action": [
+                "apigateway:GET"
+            ],
+            "Resource": [
+                "arn:aws:apigateway:*::/domainnames",
+                "arn:aws:apigateway:*::/domainnames/*"
+            ]
+        }
+    ]
 }

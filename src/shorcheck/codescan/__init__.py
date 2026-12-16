@@ -38,7 +38,7 @@ from ..model import (
 from . import deps as depscan
 from . import regex_detectors as rx
 from .discover import Discovery, discover_file
-from .hits import DEP, DEP_TLS, HASH, KEX, PQ, SECRET, Hit
+from .hits import DEP, DEP_TLS, HASH, KEX, PQ, S3_TLS, SECRET, Hit
 from .python_detector import detect_python
 from .rules import CODE_RULES
 from .source import (
@@ -143,6 +143,8 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
         findings: list[Finding] = []
         discovery = Discovery()
         manifests: list[tuple] = []  # handled after the walk: dependencies are de-duplicated
+        terraform: list[tuple] = []  # likewise: a bucket policy may be in another file
+        secure_transport = False
 
         def owner_of(rel: str) -> Owner:
             co = codeowners_for(rel, codeowners) if codeowners else []
@@ -159,6 +161,12 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
                 continue
             if f.kind == "production":
                 discovery.merge(discover_file(f.rel_path, f.text))
+                if "aws:securetransport" in f.text.lower():
+                    secure_transport = True
+            if f.rel_path.endswith(".tf"):
+                buckets = rx.tf_s3_buckets(f.text) if f.kind == "production" else []
+                terraform.append((f.rel_path, f.kind, hits, buckets))
+                continue  # after the walk: the S3 check needs every file
             if not hits:
                 continue
             asset, file_findings = to_inventory(
@@ -166,6 +174,25 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
             )
             files.append(asset)
             findings += file_findings
+        for rel, kind, hits, buckets in terraform:
+            if buckets and not secure_transport:
+                hits = hits + [
+                    Hit(
+                        S3_TLS,
+                        f"aws_s3_bucket.{name}",
+                        "tf:aws_s3_bucket",
+                        line,
+                        rx.redact(text),
+                        "no aws:SecureTransport deny in the repository",
+                    )
+                    for line, name, text in buckets
+                ]
+            if hits:
+                asset, file_findings = to_inventory(
+                    name, source, sha, rel, kind, hits, owner_of(rel)
+                )
+                files.append(asset)
+                findings += file_findings
         dep_summary = _dependencies(manifests, discovery)
         for rel, kind, hits in dep_summary.pop("_hits"):
             asset, file_findings = to_inventory(name, source, sha, rel, kind, hits, owner_of(rel))

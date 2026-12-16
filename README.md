@@ -291,6 +291,9 @@ permitted in a region is listed under Coverage (status `partial`) and skipped.
 | `kms` | every KMS key: key spec, usage, state, manager, rotation (keys pending deletion are listed without findings) | `PQC-AWS-KMS-001` RSA decryption and ECDH key-agreement keys, `PQC-AWS-KMS-002` classical signing keys, `PQC-AWS-KMS-PQ-001` ML-DSA / ML-KEM keys (good news), `HYG-AWS-KMS-001` customer key without rotation |
 | `rds` | RDS and Aurora instances: `rds.force_ssl` / `require_secure_transport` from the (cluster) parameter group, public access, server CA | `HYG-AWS-RDS-001` unencrypted connections allowed (high when public), `HYG-AWS-RDS-002` expired `rds-ca-2019` |
 | `ec2-key-pairs` | EC2 SSH key pairs: type and age (never the key) | `PQC-AWS-SSHKEY-001` (low for RSA, info for ed25519) |
+| `s3` | every bucket in the selected regions: bucket policy (a Deny on `aws:SecureTransport` = false, a `NumericLessThan` on `s3:TlsVersion`), default encryption (never an object) | `HYG-AWS-S3-001` bucket accepts requests without TLS |
+| `dynamodb` | tables: encryption at rest (AWS owned, AWS managed or customer KMS key) | inventory only: DynamoDB data at rest is AES-256 |
+| service endpoints | the regional S3 and DynamoDB endpoints the account's buckets and tables use (e.g. `s3.eu-west-1.amazonaws.com`), tested live with one TLS hello each (`--no-endpoint-check` to skip) | the endpoint TLS rules, attributed to AWS and capped at low severity: AWS runs these endpoints, you choose the clients |
 
 Unlike Google Cloud, AWS makes post-quantum key exchange a setting: ALB and NLB
 offer hybrid `X25519MLKEM768` only with the `...-PQ-2025-09` security policies
@@ -299,6 +302,14 @@ offer hybrid `X25519MLKEM768` only with the `...-PQ-2025-09` security policies
 API Gateway only with its `SecurityPolicy_*PQ*` policies. CloudFront offers it
 under every policy. The report lists a `shorcheck scan HOST:443` command for every
 public frontend so you can confirm it live.
+
+Your data in S3 and DynamoDB is AES-256 at rest, which a quantum computer does not
+meaningfully weaken; the exposure is the connections. The S3 and DynamoDB endpoints
+in `eu-west-1` already offer hybrid `X25519MLKEM768` (tested December 2026), so
+whether your traffic to them is post-quantum depends on the client: OpenSSL 3.5 or
+later (Python, Node) and Go 1.24 or later offer it by default. For RDS, the TLS
+between your app and the database is set by the engine and the client; shorcheck
+checks that TLS is enforced and which CA signs the server certificate.
 
 Regions that an organization SCP denies are listed as skipped, not as failures, and
 AWS error messages are stored without the caller's ARN (for SSO it contains the
@@ -330,7 +341,7 @@ the summary counts; examples and docs are tagged `example`. Owners come from
 | Spring Boot / Tomcat / Jetty config | line patterns (`.properties`, `.yml`, `.xml`) | `server.ssl.enabled-protocols`, `sslEnabledProtocols`, `ssl.protocol` allowing SSLv3, TLS 1.0, TLS 1.1; `ciphers` with RC4/DES/NULL/EXPORT suites or static-RSA `TLS_RSA_WITH_*` suites |
 | nginx / Apache | line patterns | `ssl_protocols` / `SSLProtocol` allowing SSLv3, TLS 1.0, TLS 1.1; weak `ssl_ciphers`; `ssl_ecdh_curve` with or without `X25519MLKEM768` |
 | `sshd_config` / `ssh_config` | line patterns | `KexAlgorithms` without (or with) `mlkem768x25519` / `sntrup761x25519`, `HostKeyAlgorithms`, legacy `Ciphers` |
-| Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive) |
+| Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive), `aws_db_parameter_group` / `aws_rds_cluster_parameter_group` with `rds.force_ssl = 0` or `require_secure_transport = OFF`, `aws_kms_key` key spec and usage (RSA/ECC flagged, ML-DSA as positive), `aws_acm_certificate` `key_algorithm`, RDS `ca_cert_identifier`; `aws_s3_bucket` without any `aws:SecureTransport` deny in the repository (`HYG-CODE-S3-001`); S3 and DynamoDB listed as AES-256 at rest |
 | Dependencies | manifests and lockfiles: `requirements*.txt`, `pyproject.toml`, `Pipfile(.lock)`, `poetry.lock`, `uv.lock`, `package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `go.mod`, `pom.xml`, `build.gradle(.kts)`, `libs.versions.toml`, `Cargo.toml/.lock` | every crypto library (pyca `cryptography`, PyCryptodome, PyJWT, `jose`, `node-forge`, `golang.org/x/crypto`, BouncyCastle, jjwt, Nimbus, `ring`, ...) in the inventory with what it offers, post-quantum ones (liboqs, CIRCL, `@noble/post-quantum`, `ml-kem`) marked green; findings only for libraries that are unmaintained or superseded (`pycrypto`, `ecdsa`, `crypto-js`, `dgrijalva/jwt-go`, `square/go-jose`, `bcprov-jdk15on`, `com.jcraft:jsch`), and for a `go.mod` below Go 1.24 (no hybrid ML-KEM in `crypto/tls` by default). A package declared in a manifest is reported there, one only in a lockfile is reported as possibly transitive. Not a CVE scanner |
 | any text file | line patterns | committed PEM private keys (path and key type only, never the key); database connection strings with `sslmode=disable\|allow\|prefer`, `ssl-mode=DISABLED\|PREFERRED`, `useSSL=false` |
 

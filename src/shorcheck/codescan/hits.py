@@ -23,6 +23,7 @@ DB = "HYG-CODE-DB-001"  # database connection with TLS disabled or optional
 SECRET = "HYG-SECRET-001"  # private key committed to the repository
 DEP = "HYG-DEP-001"  # crypto dependency that is unmaintained or deprecated
 DEP_TLS = "PQC-DEP-TLS-001"  # TLS stack too old for hybrid post-quantum key exchange
+S3_TLS = "HYG-CODE-S3-001"  # Terraform S3 buckets without a TLS-only bucket policy
 
 # What each rule means for the inventory entry (CryptoUse) it creates.
 PURPOSE = {
@@ -37,6 +38,7 @@ PURPOSE = {
     SECRET: Purpose.KEY_MATERIAL,
     DEP: Purpose.LIBRARY,
     DEP_TLS: Purpose.LIBRARY,
+    S3_TLS: Purpose.PROTOCOL,
 }
 QUANTUM = {
     KEX: QuantumRisk.HIGH,
@@ -50,6 +52,7 @@ QUANTUM = {
     SECRET: QuantumRisk.NONE,
     DEP: QuantumRisk.NONE,
     DEP_TLS: QuantumRisk.HIGH,
+    S3_TLS: QuantumRisk.NONE,
 }
 
 

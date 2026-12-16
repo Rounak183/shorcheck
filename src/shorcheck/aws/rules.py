@@ -300,6 +300,37 @@ def rds_tls(asset: Asset) -> list[Finding]:
     return out
 
 
+# --------------------------------------------------------------------------- S3
+
+
+@aws_rule
+def s3_tls(asset: Asset) -> list[Finding]:
+    p = asset.properties
+    if asset.type != AssetType.STORAGE or p.get("service") != "s3":
+        return []
+    if p.get("tls_required") is not False:
+        return []  # required, or the policy could not be read (see the evidence)
+    bucket = p.get("bucket", "BUCKET")
+    return [
+        _f(
+            asset,
+            rule_id="HYG-AWS-S3-001",
+            title=f"S3 bucket accepts requests without TLS: {bucket}",
+            severity=Severity.MEDIUM,
+            quantum_risk=QuantumRisk.NONE,
+            description="The bucket policy has no Deny for aws:SecureTransport = false, so "
+            "S3 also answers plain-HTTP requests for this bucket (whenever its access rules "
+            "allow the request at all). Data sent that way is not encrypted in transit. AWS "
+            "SDKs use HTTPS by default; the risk is the clients and scripts that do not.",
+            recommendation="Add a statement to the bucket policy: "
+            '{"Sid": "TLSOnly", "Effect": "Deny", "Principal": "*", "Action": "s3:*", '
+            f'"Resource": ["arn:aws:s3:::{bucket}", "arn:aws:s3:::{bucket}/*"], '
+            '"Condition": {"Bool": {"aws:SecureTransport": "false"}}}. '
+            'To also refuse old TLS, add {"NumericLessThan": {"s3:TlsVersion": "1.2"}}.',
+        )
+    ]
+
+
 # --------------------------------------------------------------------------- KMS
 
 

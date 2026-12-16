@@ -904,12 +904,14 @@ def build_cbom(result: ScanResult, *, include_tests: bool | None = None) -> dict
                 apps = bom.add_code(part)
             elif kind in ("gcp", "aws"):
                 bom.add_cloud(part)
+                bom.add_endpoints(part)  # AWS service endpoints tested live
             else:
                 bom.add_endpoints(part)
     elif is_code:
         apps = bom.add_code(result)
     elif scan_type in ("gcp", "aws"):
         bom.add_cloud(result)
+        bom.add_endpoints(result)  # AWS service endpoints tested live
     else:
         bom.add_endpoints(result)
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..model import QuantumRisk, Severity
-from .hits import CIPHER, DB, DEP, DEP_TLS, HASH, JWT, KEX, PQ, SECRET, SIG, TLS
+from .hits import CIPHER, DB, DEP, DEP_TLS, HASH, JWT, KEX, PQ, S3_TLS, SECRET, SIG, TLS
 
 
 @dataclass(frozen=True)
@@ -160,6 +160,20 @@ CODE_RULES: dict[str, CodeRule] = {
             "check which Go actually builds the binary.",
             "Build with Go 1.24 or later (raise the go or toolchain line in go.mod) and leave "
             "tls.Config.CurvePreferences unset, or include tls.X25519MLKEM768 in it.",
+        ),
+        CodeRule(
+            S3_TLS,
+            "S3 bucket without a TLS-only policy in Terraform: {algos}",
+            Severity.MEDIUM,
+            QuantumRisk.NONE,
+            "The Terraform in this repository creates S3 buckets, but no bucket policy "
+            "anywhere in it denies requests without TLS (aws:SecureTransport). Without one, "
+            "S3 also answers plain-HTTP requests, and that data is not encrypted in transit. "
+            "The policy may live in another repository: 'shorcheck aws' reads the live "
+            "bucket policy and settles it.",
+            "Attach an aws_s3_bucket_policy with a Deny statement for "
+            'condition { test = "Bool", variable = "aws:SecureTransport", values = ["false"] }, '
+            'and optionally a NumericLessThan on "s3:TlsVersion" with ["1.2"].',
         ),
     ]
 }

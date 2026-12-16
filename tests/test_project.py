@@ -358,3 +358,67 @@ def test_own_reports_are_not_scanned_again(tmp_path):
     stats = next(a for a in again.assets if a.type.value == "repository").properties
     assert stats["files_scanned"] == 1 and stats["skipped"]["shorcheck_reports"] == 3
     assert len(again.findings) == len(first.findings)
+
+
+# --- Terraform: S3, RDS, DynamoDB, KMS, ACM ----------------------------------------
+
+TF_DATA = """
+resource "aws_s3_bucket" "uploads" {
+  bucket = "acme-uploads"
+}
+resource "aws_dynamodb_table" "orders" {
+  name = "orders"
+}
+resource "aws_db_parameter_group" "pg" {
+  family = "postgres16"
+  parameter {
+    name  = "rds.force_ssl"
+    value = "0"
+  }
+}
+resource "aws_db_instance" "main" {
+  ca_cert_identifier = "rds-ca-rsa2048-g1"
+}
+resource "aws_kms_key" "wrap" {
+  customer_master_key_spec = "RSA_3072"
+  key_usage                = "ENCRYPT_DECRYPT"
+}
+resource "aws_kms_key" "sign" {
+  customer_master_key_spec = "ML_DSA_65"
+  key_usage                = "SIGN_VERIFY"
+}
+"""
+
+TLS_ONLY_TF = """
+data "aws_iam_policy_document" "tls_only" {
+  statement {
+    effect = "Deny"
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+"""
+
+
+def test_terraform_aws_data_settings(tmp_path):
+    repo = _repo(tmp_path, {"infra/main.tf": TF_DATA})
+    r = scan_code([str(repo)])
+    titles = sorted(f.title for f in r.findings)
+    assert titles == [
+        "Classical key agreement or key transport in code: RSA_3072 (ENCRYPT_DECRYPT)",
+        "Database connection without enforced TLS: rds.force_ssl = 0",
+        "Post-quantum algorithm in use: ML_DSA_65",
+        "S3 bucket without a TLS-only policy in Terraform: aws_s3_bucket.uploads",
+    ]
+    uses = {c.algorithm for a in r.assets for c in a.crypto_uses}
+    assert {"AES-256 (S3 at rest)", "AES-256 (DynamoDB at rest)"} <= uses
+    assert "RSA (RDS server CA rds-ca-rsa2048-g1)" in uses
+
+
+def test_tls_only_policy_anywhere_in_the_repo_clears_the_s3_finding(tmp_path):
+    repo = _repo(tmp_path, {"infra/main.tf": TF_DATA, "infra/policy.tf": TLS_ONLY_TF})
+    r = scan_code([str(repo)])
+    assert not any(f.rule_id == "HYG-CODE-S3-001" for f in r.findings)

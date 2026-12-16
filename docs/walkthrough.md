@@ -37,10 +37,10 @@ Every finding has **two scores**, and they mean different things:
 ```bash
 brew install pipx && pipx ensurepath      # once; then open a new terminal tab
 pipx install "shorcheck[gcp,aws]"         # the extras add Google Cloud and AWS support
-shorcheck --version                       # shorcheck 0.11.0
+shorcheck --version                       # shorcheck 0.12.0
 ```
 
-Already installed? `pipx install --force "shorcheck[gcp,aws]==0.11.0" --pip-args="--no-cache-dir"`
+Already installed? `pipx install --force "shorcheck[gcp,aws]==0.12.0" --pip-args="--no-cache-dir"`
 (the `--no-cache-dir` stops pip from using a stale package list right after a release).
 
 Make a folder for the reports and work from there:
@@ -227,6 +227,10 @@ shorcheck shop --code-only --out shop.cdx.json    # CycloneDX 1.6 CBOM
 shorcheck shop --code-only --out shop.json        # the full data model
 ```
 
+(In `shop`, the Terraform creates no S3 bucket. In a repo whose Terraform does, and
+where no bucket policy refuses non-TLS requests, that is a finding too:
+`HYG-CODE-S3-001`, settled by the live `shorcheck aws` scan.)
+
 - **SARIF** is what GitHub code scanning reads (Security tab, PR annotations).
 - **CBOM** is CycloneDX 1.6, the emerging "cryptography bill of materials" standard:
   algorithms, keys, protocols, and the crypto libraries with their package URLs.
@@ -258,7 +262,21 @@ shorcheck aws --profile shorcheck-test --region eu-west-1
 
 Look at the **Cloud TLS policies** table: min TLS and post-quantum key exchange per
 policy is the quick answer to "which of our public endpoints are quantum-safe
-today?". In this account you should see three CloudFront distributions (all
+today?". Then the data side:
+
+- **S3**: every bucket, whether its policy refuses requests without TLS (a bucket
+  without that Deny is a finding, with the policy statement to add), the minimum TLS
+  it requires, and its encryption at rest (AES-256: fine).
+- **DynamoDB**: every table and its encryption at rest (AES-256: fine).
+- **RDS**: whether each database forces TLS, and which CA signs its certificate.
+- **AWS service endpoints**: shorcheck tests the S3 and DynamoDB endpoints your
+  buckets and tables live behind (`s3.eu-west-1.amazonaws.com`, …). In `eu-west-1`
+  both already offer the post-quantum hybrid, so traffic to them is post-quantum
+  when the client also offers it (OpenSSL 3.5+ for Python and Node, Go 1.24+).
+  Findings on these endpoints belong to AWS (owner "AWS", low severity): you
+  can't change them, only your clients.
+
+ In this account you should see three CloudFront distributions (all
 post-quantum, one allowing TLS 1.0 because it uses the default certificate), two
 S3 website origins reached over plain HTTP, RDS with TLS enforced, and old RSA EC2
 key pairs. 7 regions are skipped because the organization's SCP denies them, and
@@ -288,7 +306,7 @@ jobs:
     permissions: { contents: read, security-events: write }
     steps:
       - uses: actions/checkout@v4
-      - uses: Rounak183/shorcheck@v0.11.0
+      - uses: Rounak183/shorcheck@v0.12.0
         with:
           fail-on: high
           baseline-ref: ${{ github.event.pull_request.base.sha }}
