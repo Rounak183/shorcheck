@@ -1,8 +1,12 @@
 """Command line: ``shorcheck`` (fun alias: ``portero``).
 
-shorcheck .                              # this folder: HTML report saved here and opened
+shorcheck .                              # this project: code, dependencies, the hostnames it
+                                         # serves and its AWS / GCP account (asked for)
 shorcheck https://github.com/org/repo    # a public repo
 shorcheck example.com                    # a live TLS endpoint
+shorcheck . -y --aws-profile p --gcp-project id   # the same without questions (CI)
+
+The HTML report is saved as shorcheck-NAME.html in the current folder and opened.
 
 Every option, via subcommands:
 
@@ -44,10 +48,11 @@ def build_parser() -> argparse.ArgumentParser:
         usage="shorcheck PATH | GIT_URL | HOST [...]   (or: shorcheck {scan,code,gcp,aws} ...)",
         description="shorcheck: post-quantum cryptography inventory for code, cloud and "
         "live endpoints. Read-only: it never completes a key exchange or logs in.",
-        epilog="Simplest use: shorcheck PATH | GIT_URL | HOST ... "
-        "(a folder or https git URL is scanned as code, a hostname as a live TLS endpoint, "
-        "ssh://host as SSH). The report is saved as shorcheck-NAME.html in the current "
-        "folder and opened in your browser.",
+        epilog="Simplest use: shorcheck PATH | GIT_URL | HOST ... A folder or https git URL "
+        "is scanned as a project (code, dependencies, then the hostnames and cloud account it "
+        "points to, asking first); a hostname as a live TLS endpoint, ssh://host as SSH. The "
+        "report is saved as shorcheck-NAME.html in the current folder and opened. "
+        "Run 'shorcheck . --help' for the project options.",
     )
     parser.add_argument("--version", action="version", version=f"shorcheck {__version__}")
     sub = parser.add_subparsers(dest="command", required=True, metavar="{scan,code,gcp,aws}")
@@ -449,9 +454,11 @@ def _simple_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="shorcheck",
         usage="shorcheck PATH | GIT_URL | HOST [...] [options]",
-        description="Scan folders and git repos (code) or hostnames (live TLS; ssh://host "
-        "for SSH). The report is saved as shorcheck-NAME.html in the current folder and "
-        "opened. Subcommands (scan, code, gcp, aws) give every option.",
+        description="Scan a project: its code and dependencies, the hostnames it serves "
+        "and the AWS / Google Cloud account it deploys to (asked for, or given as options). "
+        "A hostname on its own is checked as a live TLS endpoint (ssh://host for SSH). "
+        "The report is saved as shorcheck-NAME.html in the current folder and opened.",
+        epilog="Subcommands (scan, code, gcp, aws) give every option of one kind of scan.",
     )
     p.add_argument("targets", nargs="+", metavar="TARGET")
     p.add_argument(
@@ -471,8 +478,34 @@ def _simple_parser() -> argparse.ArgumentParser:
         metavar="SEVERITY",
         help="exit with status 1 on a (new) finding of this severity or worse",
     )
-    p.add_argument("--no-dns", action="store_true", help="hostnames: skip the DNSSEC check")
-    p.add_argument("--timeout", type=float, default=5.0, help="hostnames: timeout in seconds")
+    live = p.add_argument_group("live endpoints and cloud (for a folder or repo)")
+    live.add_argument(
+        "--host",
+        action="append",
+        default=[],
+        metavar="HOST[:PORT]",
+        help="also check this live TLS endpoint (repeatable)",
+    )
+    live.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="check the hostnames found in the repo without asking",
+    )
+    live.add_argument("--aws-profile", metavar="NAME", help="AWS profile to scan")
+    live.add_argument(
+        "--aws-region", action="append", metavar="REGION", help="AWS region (repeatable)"
+    )
+    live.add_argument(
+        "--gcp-project", action="append", metavar="ID", help="Google Cloud project (repeatable)"
+    )
+    live.add_argument(
+        "--code-only",
+        action="store_true",
+        help="only the code and dependency scan: no endpoints, no cloud, no questions",
+    )
+    live.add_argument("--no-dns", action="store_true", help="skip the DNSSEC check")
+    live.add_argument("--timeout", type=float, default=5.0, help="endpoint timeout in seconds")
     return p
 
 
@@ -489,23 +522,269 @@ def _main_simple(argv: list[str]) -> int:
                 tls.append(parse_target(value, 443))
             else:
                 ssh.append(parse_target(value, 22))
+        tls += [parse_target(h, 443) for h in args.host]
     except ValueError as exc:
         parser.error(str(exc))
-    if args.out and code and (tls or ssh):
-        parser.error("--out with both code and hostnames: run them separately")
-    status = 0
-    if code:
-        status = max(status, _run_code(args, code))
-    if tls or ssh:
-        status = max(status, _run_endpoints(args, tls, ssh))
-    return status
+    if not code:
+        return _run_endpoints(args, tls, ssh)
+    return _run_project(args, code, tls, ssh)
+
+
+# --- the project scan: code + dependencies, then endpoints and cloud ----------------------
+
+
+def _interactive() -> bool:
+    return (
+        sys.stdin.isatty()
+        and sys.stderr.isatty()
+        and not os.environ.get("CI")
+        and not os.environ.get("SHORCHECK_NO_PROMPT")
+    )
+
+
+def _ask(question: str, default: str = "") -> str:
+    sys.stderr.write(question)
+    sys.stderr.flush()
+    line = sys.stdin.readline()
+    if not line:  # end of input
+        sys.stderr.write("\n")
+        return default
+    return line.strip() or default
+
+
+def _yes(question: str) -> bool:
+    return _ask(f"{question} [Y/n] ", "y").lower() in ("y", "yes")
+
+
+def _say(text: str) -> None:
+    print(f"shorcheck: {text}", file=sys.stderr)
+
+
+def _n(count: int, word: str, plural: str | None = None) -> str:
+    return f"{count} {word if count == 1 else plural or word + 's'}"
+
+
+def _discovered(result) -> dict:
+    out: dict = {"hosts": [], "aws": [], "aws_regions": [], "gcp": [], "gcp_projects": []}
+    for a in result.assets:
+        d = a.properties.get("discovered") if a.type.value == "repository" else None
+        for k, v in (d or {}).items():
+            for x in v:
+                if x not in out[k]:
+                    out[k].append(x)
+    return out
+
+
+def _run_project(args, sources: list[str], tls, ssh) -> int:
+    from .project import merge
+
+    ask = _interactive() and not args.code_only
+    started = None
+    parts = []
+    coverage: list[dict[str, str]] = []
+
+    # 1. code and dependencies
+    code = scan_code(sources, owner=args.owner, include_tests=args.include_tests)
+    started = code.started_at
+    errors = code.environment.get("errors") or {}
+    for src, err in errors.items():
+        print(f"could not scan {src}: {err}", file=sys.stderr)
+    if errors and len(errors) == len(sources):
+        return 2  # nothing was scanned: no report
+    parts.append(code)
+    repos = [a for a in code.assets if a.type.value == "repository"]
+    files = sum(a.properties.get("files_scanned") or 0 for a in repos)
+    deps = [a.properties.get("dependencies") or {} for a in repos]
+    packages = sum(d.get("packages", 0) for d in deps)
+    libs = sum(d.get("crypto_libraries", 0) for d in deps)
+    code_findings = [f for f in code.findings if "-DEP-" not in f.rule_id]
+    dep_findings = [f for f in code.findings if "-DEP-" in f.rule_id]
+    coverage.append(
+        {
+            "check": "Code",
+            "status": "done",
+            "detail": f"{_n(files, 'file')} read, {_n(len(code_findings), 'finding')}",
+        }
+    )
+    manifests = sum(len(d.get("manifests", [])) for d in deps)
+    coverage.append(
+        {
+            "check": "Dependencies",
+            "status": "done" if manifests else "skipped",
+            "detail": (
+                f"{_n(packages, 'package')} from {_n(manifests, 'manifest')}, "
+                f"{_n(libs, 'crypto library', 'crypto libraries')}, "
+                f"{_n(len(dep_findings), 'finding')}"
+                if manifests
+                else "no manifest or lockfile found"
+            ),
+        }
+    )
+    _say(
+        f"code: {_n(len(code.findings), 'finding')} in {_n(files, 'file')} "
+        f"({_n(packages, 'dependency', 'dependencies')})"
+    )
+    found = _discovered(code)
+
+    # 2. live endpoints: hostnames given, plus those the repo serves (asked first)
+    hosts = [h["host"] for h in found["hosts"]]
+    known = {h for h, _ in tls}
+    new_hosts = [h for h in hosts if h not in known]
+    skipped_why = ""
+    if new_hosts and args.code_only:
+        skipped_why = "--code-only"
+    elif new_hosts and (args.yes or ask):
+        shown = ", ".join(new_hosts[:8]) + (
+            f" and {len(new_hosts) - 8} more" if len(new_hosts) > 8 else ""
+        )
+        where = sorted({h["where"].rsplit(":", 1)[0] for h in found["hosts"]})[:3]
+        if args.yes:
+            tls += [parse_target(h, 443) for h in new_hosts]
+        else:
+            _say(f"this project serves {shown} (from {', '.join(where)})")
+            if _yes("Check their live TLS now (one handshake each)?"):
+                tls += [parse_target(h, 443) for h in new_hosts]
+            else:
+                skipped_why = "you chose not to"
+    elif new_hosts:
+        skipped_why = "not asked (no terminal): pass --yes or --host"
+    if (tls or ssh) and not args.code_only:
+        ep = scan(tls, ssh, dns=not args.no_dns, owner=args.owner, timeout=args.timeout)
+        parts.append(ep)
+        coverage.append(
+            {
+                "check": "Live endpoints",
+                "status": "done",
+                "detail": f"{len(tls) + len(ssh)} checked: "
+                + ", ".join(h for h, _ in tls + ssh)[:200],
+            }
+        )
+        _say(f"endpoints: {_n(len(ep.findings), 'finding')} on {_n(len(tls) + len(ssh), 'host')}")
+    else:
+        why = skipped_why or "no hostnames in the repo's deployment config: add --host NAME"
+        if args.code_only:
+            why = "--code-only"
+        coverage.append({"check": "Live endpoints", "status": "skipped", "detail": why})
+
+    # 3. AWS
+    profile = args.aws_profile
+    regions = args.aws_region or found["aws_regions"] or None
+    why = ""
+    if args.code_only:
+        why = "--code-only"
+    elif not profile and found["aws"] and ask:
+        _say(f"this project uses AWS ({', '.join(found['aws'][:3])})")
+        profile = _ask("AWS profile to scan, read-only (Enter to skip): ")
+        if profile:
+            hint = ",".join(regions) if regions else "every enabled region"
+            answer = _ask(f"Regions [{hint}]: ")
+            if answer:
+                regions = [r.strip() for r in answer.replace(" ", ",").split(",") if r.strip()]
+        else:
+            why = "no profile given"
+    elif not profile:
+        why = (
+            "not asked (no terminal): pass --aws-profile"
+            if found["aws"]
+            else "no sign of AWS in the repo: add --aws-profile NAME"
+        )
+    if profile and not args.code_only:
+        from .aws import scan_aws
+
+        r = scan_aws(profile=profile, regions=regions, owner=args.owner)
+        parts.append(r)
+        failed = r.environment.get("errors")
+        coverage.append(
+            {
+                "check": "AWS",
+                "status": "failed" if failed else "done",
+                "detail": f"profile {profile}, "
+                + (", ".join(regions) if regions else "every enabled region")
+                + (
+                    f": {next(iter(failed.values()))}"[:300]
+                    if failed
+                    else f", {_n(len(r.findings), 'finding')}"
+                ),
+            }
+        )
+        _say(
+            f"aws: {_n(len(r.findings), 'finding')}"
+            + (" (scan failed, see report)" if failed else "")
+        )
+    else:
+        coverage.append({"check": "AWS", "status": "skipped", "detail": why})
+
+    # 4. Google Cloud
+    projects = args.gcp_project or []
+    why = ""
+    if args.code_only:
+        why = "--code-only"
+    elif not projects and found["gcp"] and ask:
+        hint = (
+            f" (named in the repo: {', '.join(found['gcp_projects'][:3])})"
+            if found["gcp_projects"]
+            else ""
+        )
+        _say(f"this project uses Google Cloud ({', '.join(found['gcp'][:3])})")
+        answer = _ask(f"Google Cloud project ID to scan, read-only{hint} (Enter to skip): ")
+        projects = [x.strip() for x in answer.replace(" ", ",").split(",") if x.strip()]
+        if not projects:
+            why = "no project given"
+    elif not projects:
+        why = (
+            "not asked (no terminal): pass --gcp-project"
+            if found["gcp"]
+            else "no sign of Google Cloud in the repo: add --gcp-project ID"
+        )
+    if projects and not args.code_only:
+        from .gcp import scan_gcp
+
+        r = scan_gcp(projects, owner=args.owner)
+        parts.append(r)
+        failed = r.environment.get("errors")
+        coverage.append(
+            {
+                "check": "Google Cloud",
+                "status": "failed" if failed else "done",
+                "detail": ", ".join(projects)
+                + (
+                    f": {next(iter(failed.values()))}"[:300]
+                    if failed
+                    else f", {_n(len(r.findings), 'finding')}"
+                ),
+            }
+        )
+        _say(
+            f"gcp: {_n(len(r.findings), 'finding')}"
+            + (" (scan failed, see report)" if failed else "")
+        )
+    else:
+        coverage.append({"check": "Google Cloud", "status": "skipped", "detail": why})
+
+    result = merge(parts, coverage, include_tests=args.include_tests, started_at=started)
+    if args.baseline and not _apply_baseline(result, args.baseline):
+        return 2
+    counted = sum(
+        1 for f in result.findings if args.include_tests or not f.properties.get("test_code")
+    )
+    summary = _n(len(result.findings), "finding")
+    if counted != len(result.findings):
+        summary += f" ({counted} outside test code)"
+    names = [repo_name(src).rsplit("/", 1)[-1] for src in sources]
+    if not _deliver(result, args, _many(names), summary, ("md", "html", "json", "sarif", "cbom")):
+        return 2
+    if args.fail_on and _failing(result.findings, args.fail_on, args.include_tests):
+        return 1
+    return 0
 
 
 def _render(result, fmt: str) -> str:
     if fmt == "json":
         return render_json(result)
     if fmt == "sarif":
-        return render_sarif(result)
+        from .project import part
+
+        return render_sarif(part(result, "code") or result)
     if fmt == "cbom":
         return render_cbom(result)
     if fmt == "html":

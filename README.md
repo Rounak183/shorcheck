@@ -57,21 +57,50 @@ This installs the `shorcheck` command. El Portero fans can type `portero` instea
 ## Use
 
 ```bash
-shorcheck .                                   # this folder's code
+cd my-service
+shorcheck .
+```
+
+That is the whole command. For a folder (or an https git URL) shorcheck runs every
+check it can, in this order, and puts everything in **one report**:
+
+1. **Code**: cryptography in the source and config (Python, JS/TS, Go, Java, Kotlin,
+   Scala, nginx, sshd, Terraform, Spring/Tomcat).
+2. **Dependencies**: crypto libraries in `requirements.txt`, `pyproject.toml`,
+   `package.json` and lockfiles, `go.mod`, Maven/Gradle and Cargo files.
+3. **Live endpoints**: the hostnames the project serves, found in its Kubernetes
+   Ingress / Gateway, cert-manager, Helm values, Terraform, nginx or `CNAME` files.
+   shorcheck lists them and asks before it sends one TLS handshake to each.
+4. **AWS / Google Cloud**: when the repository deploys there (Terraform providers,
+   CDK/SAM/Serverless, `app.yaml`, `.firebaserc`, CI auth actions, cloud SDKs among
+   the dependencies), shorcheck asks for the AWS profile or GCP project to read.
+   Press Enter to skip. Cloud scans are read-only.
+
+The report is saved as `shorcheck-NAME.html` **in the current folder** and opened
+in your browser. Its first card, **What was checked**, lists every check as done,
+skipped (and why) or failed, so an empty report is never mistaken for "all clear".
+
+```bash
 shorcheck https://github.com/org/repo         # a public repo (shallow clone, deleted after)
-shorcheck example.com api.example.com:8443    # live TLS endpoints
+shorcheck example.com api.example.com:8443    # only live TLS endpoints
 shorcheck ssh://example.com                   # a live SSH endpoint
 ```
 
-shorcheck works out what each target is (an existing folder or an https git URL is
-code, `ssh://host` is SSH, anything else that looks like a hostname is TLS), saves
-an HTML report as `shorcheck-NAME.html` **in the current folder**, and opens it in
-your browser. Other formats come from the `--out` extension:
+Without a terminal (CI, a pipe) shorcheck never asks: it skips what it would have
+asked about and says so in the report. Give the answers as options instead:
+
+```bash
+shorcheck . -y --aws-profile sandbox --aws-region eu-west-1 --gcp-project my-proj
+shorcheck . --host api.example.com     # an endpoint the repo does not name
+shorcheck . --code-only                # code and dependencies only: no network, no questions
+```
+
+Other formats come from the `--out` extension:
 
 ```bash
 shorcheck . --out report.md          # Markdown
-shorcheck . --out shorcheck.sarif    # SARIF 2.1.0 for GitHub code scanning
-shorcheck . --out cbom.cdx.json      # CycloneDX 1.6 CBOM
+shorcheck . --out shorcheck.sarif    # SARIF 2.1.0 for GitHub code scanning (code findings)
+shorcheck . --out cbom.cdx.json      # CycloneDX 1.6 CBOM (algorithms, keys, protocols, libraries)
 shorcheck . --out scan.json          # the full data model (also the --baseline input)
 shorcheck . --baseline scan.json --fail-on high   # CI: only new findings fail
 ```
@@ -81,15 +110,23 @@ shorcheck . --baseline scan.json --fail-on high   # CI: only new findings fail
 | `--out FILE` | where to write the report; the extension picks the format (`.html` `.md` `.json` `.sarif` `.cdx.json`) |
 | `--format md\|html\|json\|sarif\|cbom` | force a format; with `--format` and no `--out` the report goes to stdout |
 | `--no-open` | write the HTML but do not open it (automatic when `CI` is set) |
+| `-y`, `--yes` | check the hostnames found in the repository without asking |
+| `--host HOST[:PORT]` | also check this live TLS endpoint (repeatable) |
+| `--aws-profile NAME`, `--aws-region R` | read this AWS account (regions: repeatable; default: those in the repo, else every enabled region) |
+| `--gcp-project ID` | read this Google Cloud project (repeatable) |
+| `--code-only` | only code and dependencies |
 | `--owner TEAM` | record the owning team on every item |
 | `--include-tests` | count findings in test code in the summary (they are always listed) |
 | `--baseline FILE` | compare with an earlier JSON report (see [Diff mode](#diff-mode)) |
 | `--fail-on SEVERITY` | exit with status 1 if a (new) finding of this severity or worse is found |
-| `--no-dns`, `--timeout S` | hostnames: skip DNSSEC, per-connection timeout |
+| `--no-dns`, `--timeout S` | endpoints: skip DNSSEC, per-connection timeout |
 
-The subcommands give every option: `shorcheck scan` (`--port`, `--ssh HOST`),
-`shorcheck code`, `shorcheck gcp`, `shorcheck aws` (see below). They follow the
-same output rules.
+shorcheck never uses your default AWS credentials on its own: the project scan reads
+an AWS account only for a profile you typed or passed.
+
+The subcommands run one kind of scan with every option: `shorcheck code` (code and
+dependencies), `shorcheck scan` (`--port`, `--ssh HOST`), `shorcheck gcp`,
+`shorcheck aws` (see below). They follow the same output rules.
 
 ### Diff mode
 
@@ -97,8 +134,8 @@ Switching on `--fail-on` in an existing project would fail on everything that is
 already there. Save a JSON report once, and compare later scans with it:
 
 ```bash
-shorcheck code . --format json --out shorcheck-baseline.json      # once, e.g. on main
-shorcheck code . --baseline shorcheck-baseline.json --fail-on high  # later
+shorcheck . --code-only --out shorcheck-baseline.json         # once, e.g. on main
+shorcheck . --code-only --baseline shorcheck-baseline.json --fail-on high  # later
 ```
 
 With `--baseline`, every finding is marked **new**, **worse** (higher severity
@@ -116,7 +153,9 @@ presents it, so a renewed certificate is not new. A finding only counts as fixed
 when the same repository, endpoint or Google Cloud project was scanned again
 completely; one that could not be re-checked (for example a collector without
 permission) is reported as such, not as fixed. The baseline must be a scan of the
-same kind (`code`, `scan` or `gcp`).
+same kind (a project scan, or `code`, `scan`, `gcp`, `aws`). In a project scan each
+part is compared with the same part of the baseline; a part that was skipped this
+time proves nothing, so its findings are not counted as fixed.
 
 ## Use in GitHub Actions
 
@@ -271,7 +310,7 @@ The configuration result for each public CloudFront frontend matched a live
 `shorcheck scan`: post-quantum key exchange on both, TLS 1.0 accepted only on the
 one that uses the default `*.cloudfront.net` certificate.
 
-### Code and configuration (`shorcheck code`)
+### Code, configuration and dependencies (`shorcheck .`, `shorcheck code`)
 
 Files are read as text. Nothing from the repository is imported, built, executed
 or installed. Skipped: `.git`, `node_modules`, `.venv`/`venv`, `dist`, `build`,
@@ -292,6 +331,7 @@ the summary counts; examples and docs are tagged `example`. Owners come from
 | nginx / Apache | line patterns | `ssl_protocols` / `SSLProtocol` allowing SSLv3, TLS 1.0, TLS 1.1; weak `ssl_ciphers`; `ssl_ecdh_curve` with or without `X25519MLKEM768` |
 | `sshd_config` / `ssh_config` | line patterns | `KexAlgorithms` without (or with) `mlkem768x25519` / `sntrup761x25519`, `HostKeyAlgorithms`, legacy `Ciphers` |
 | Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive) |
+| Dependencies | manifests and lockfiles: `requirements*.txt`, `pyproject.toml`, `Pipfile(.lock)`, `poetry.lock`, `uv.lock`, `package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `go.mod`, `pom.xml`, `build.gradle(.kts)`, `libs.versions.toml`, `Cargo.toml/.lock` | every crypto library (pyca `cryptography`, PyCryptodome, PyJWT, `jose`, `node-forge`, `golang.org/x/crypto`, BouncyCastle, jjwt, Nimbus, `ring`, ...) in the inventory with what it offers, post-quantum ones (liboqs, CIRCL, `@noble/post-quantum`, `ml-kem`) marked green; findings only for libraries that are unmaintained or superseded (`pycrypto`, `ecdsa`, `crypto-js`, `dgrijalva/jwt-go`, `square/go-jose`, `bcprov-jdk15on`, `com.jcraft:jsch`), and for a `go.mod` below Go 1.24 (no hybrid ML-KEM in `crypto/tls` by default). A package declared in a manifest is reported there, one only in a lockfile is reported as possibly transitive. Not a CVE scanner |
 | any text file | line patterns | committed PEM private keys (path and key type only, never the key); database connection strings with `sslmode=disable\|allow\|prefer`, `ssl-mode=DISABLED\|PREFERRED`, `useSSL=false` |
 
 Evidence for each finding: repository, commit SHA, file:line, a redacted snippet
@@ -299,7 +339,7 @@ Evidence for each finding: repository, commit SHA, file:line, a redacted snippet
 and long base64/hex strings are replaced), the detector id and a command to
 reproduce it.
 
-**Limitations.** Other languages (C#, PHP, Ruby, Swift, C/C++, Rust) only get the generic checks in the last row. Detection is pattern-based: an algorithm chosen at runtime
+**Limitations.** Other languages (C#, PHP, Ruby, Swift, C/C++, Rust) only get the generic checks in the last row (Rust dependencies are read). Ruby, PHP and .NET manifests are not read. Detection is pattern-based: an algorithm chosen at runtime
 (from a variable or config) is not seen, and there is no data-flow analysis.
 A finding shows that code *can* use an algorithm, not what the key protects. In
 a crypto library's own repository, most findings describe what the library
@@ -364,10 +404,12 @@ source of the other formats. Code scans can also be written as SARIF 2.1.0
 
 ### HTML report
 
-`--format html` (every command) writes one self-contained page: headline numbers,
-findings by quantum risk and by severity, top algorithms or issues, an
-endpoint or TLS-policy matrix, and a findings list with severity and quantum-risk
-filters, search and expandable evidence (redacted snippet and reproduce command).
+The default output (every command) is one self-contained page. A project scan leads
+with **What was checked**: code, dependencies, live endpoints, AWS and Google Cloud,
+each done, skipped (with the reason) or failed. Then headline numbers,
+findings by quantum risk and by severity, top algorithms or issues, findings by source, the
+endpoint and cloud TLS-policy tables, and a findings list with severity,
+quantum-risk and source filters, search and expandable evidence (redacted snippet and reproduce command).
 When nothing is found it says so plainly, and the inventory explains why each
 use it saw is not a finding (for example `usedforsecurity=False`, or HMAC). With
 `--baseline` it leads with new, worse and fixed counts and can filter to new

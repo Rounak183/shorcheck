@@ -452,6 +452,7 @@ class _Bom:
         self.risk: dict[str, str] = {}
         self.labels: dict[str, list[str]] = {}
         self.test_only: dict[str, bool] = {}
+        self.libraries: dict[str, dict[str, Any]] = {}
 
     # -- helpers
     def _depend(self, ref: str, on: str) -> None:
@@ -546,7 +547,9 @@ class _Bom:
                     occ["additionalContext"] = f"shorcheck detector {det}" + (
                         " (test code)" if test else ""
                     )
-                if use.purpose == Purpose.PROTOCOL:
+                if use.purpose == Purpose.LIBRARY:
+                    ref = self._library(use, det)
+                elif use.purpose == Purpose.PROTOCOL:
                     ref = self._code_protocol(use, occ, test)
                 elif _CONFIG.search(use.algorithm):
                     ref = self._config(use, occ, test)
@@ -557,6 +560,31 @@ class _Bom:
                 if ref:
                     self._depend(repo_ref, ref)
         return apps
+
+    def _library(self, use: CryptoUse, detector: str) -> str | None:
+        """A crypto dependency as a CycloneDX library component with a package URL."""
+        eco = detector.split(":", 1)[-1]
+        label = use.algorithm.rsplit(" (", 1)[0]
+        if label.startswith("Go 1.") or eco not in _PURL:
+            return None  # the Go toolchain line is not a package
+        name, _, version = label.partition(" ")
+        if eco == "maven":
+            purl_name = name.replace(":", "/")
+        elif eco == "npm" and name.startswith("@"):
+            purl_name = "%40" + name[1:]
+        else:
+            purl_name = name
+        purl = f"pkg:{_PURL[eco]}/{purl_name}" + (f"@{version}" if version else "")
+        ref = f"lib/{purl}"
+        if ref not in self.libraries:
+            comp: dict[str, Any] = {"type": "library", "bom-ref": ref, "name": name, "purl": purl}
+            if version:
+                comp["version"] = version
+            comp["properties"] = [
+                {"name": "shorcheck:quantum-risk", "value": use.quantum_risk.value}
+            ]
+            self.libraries[ref] = comp
+        return ref
 
     def _code_protocol(self, use: CryptoUse, occ: dict[str, Any], test: bool) -> str | None:
         label = use.algorithm
@@ -846,6 +874,9 @@ class _Bom:
         return out
 
 
+_PURL = {"pypi": "pypi", "npm": "npm", "go": "golang", "maven": "maven", "cargo": "cargo"}
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._@+-]+", "-", text).strip("-").lower() or "x"
 
@@ -864,7 +895,18 @@ def build_cbom(result: ScanResult, *, include_tests: bool | None = None) -> dict
     bom = _Bom(include_tests)
     apps: list[dict[str, Any]] = []
     scan_type = result.environment.get("scan_type") or "endpoints"
-    if is_code:
+    if scan_type == "project":
+        from .project import split
+
+        for part in split(result):
+            kind = part.environment.get("scan_type")
+            if kind == "code":
+                apps = bom.add_code(part)
+            elif kind in ("gcp", "aws"):
+                bom.add_cloud(part)
+            else:
+                bom.add_endpoints(part)
+    elif is_code:
         apps = bom.add_code(result)
     elif scan_type in ("gcp", "aws"):
         bom.add_cloud(result)
@@ -891,7 +933,7 @@ def build_cbom(result: ScanResult, *, include_tests: bool | None = None) -> dict
             *({"name": "shorcheck:target", "value": t} for t in result.targets),
         ],
     }
-    components = bom.finish()
+    components = bom.finish() + list(bom.libraries.values())
     if len(apps) == 1:
         metadata["component"] = apps[0]
     else:

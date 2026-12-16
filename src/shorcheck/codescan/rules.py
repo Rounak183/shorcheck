@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..model import QuantumRisk, Severity
-from .hits import CIPHER, DB, HASH, JWT, KEX, PQ, SECRET, SIG, TLS
+from .hits import CIPHER, DB, DEP, DEP_TLS, HASH, JWT, KEX, PQ, SECRET, SIG, TLS
 
 
 @dataclass(frozen=True)
@@ -136,6 +136,30 @@ CODE_RULES: dict[str, CodeRule] = {
             "If the key is real: revoke and rotate it, then remove it from the history. "
             "If it is a test key, move it under a test folder or mark it clearly so it is "
             "never used outside tests.",
+        ),
+        CodeRule(
+            DEP,
+            "Crypto dependency to replace: {algos}",
+            Severity.MEDIUM,
+            QuantumRisk.NONE,
+            "The repository depends on a cryptography library that is no longer "
+            "maintained or has been superseded, so security fixes (and post-quantum "
+            "algorithms) will not arrive through it.",
+            "Move to the replacement named in the finding, then check the lockfile that no "
+            "other dependency still pulls the old package in.",
+        ),
+        CodeRule(
+            DEP_TLS,
+            "TLS stack without post-quantum key exchange by default: {algos}",
+            Severity.MEDIUM,
+            QuantumRisk.HIGH,
+            "The Go version in go.mod predates Go 1.24, the first release whose crypto/tls "
+            "offers the hybrid post-quantum key exchange X25519MLKEM768 by default. Built "
+            "with it, TLS clients and servers in this module agree on keys classically, so "
+            "recorded traffic can be decrypted later. go.mod states the minimum version; "
+            "check which Go actually builds the binary.",
+            "Build with Go 1.24 or later (raise the go or toolchain line in go.mod) and leave "
+            "tls.Config.CurvePreferences unset, or include tls.X25519MLKEM768 in it.",
         ),
     ]
 }

@@ -49,7 +49,42 @@ def render_json(result: ScanResult) -> str:
     return result.to_json() + "\n"
 
 
+def render_project_markdown(result: ScanResult) -> str:
+    """Coverage first, then each part's own report with its headings one level down."""
+    from .baseline import markdown_section
+    from .project import KIND_LABEL, split
+
+    env = result.environment
+    out = ["# shorcheck project report", ""]
+    out.append(f"- Tool: shorcheck {result.version}")
+    out.append(f"- Scan window: {result.started_at} to {result.finished_at}")
+    out.append(f"- Findings: {len(result.findings)}")
+    out.append("")
+    out += ["## What was checked", "", "| Check | Status | Detail |", "|---|---|---|"]
+    for c in env.get("coverage") or []:
+        detail = str(c.get("detail", "")).replace("|", "\\|")
+        out.append(f"| {c.get('check')} | {c.get('status')} | {detail} |")
+    out.append("")
+    out += markdown_section(result)
+    for part in split(result):
+        kind = part.environment.get("scan_type")
+        text = render_markdown(part)
+        fence = False
+        for line in text.splitlines():
+            if line.startswith("```"):
+                fence = not fence
+            if not fence and line.startswith("#"):
+                line = "#" + line
+                if line.startswith("## "):
+                    line = f"## {KIND_LABEL.get(kind, kind)}: {line[3:]}"
+            out.append(line)
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
 def render_markdown(result: ScanResult) -> str:
+    if result.environment.get("scan_type") == "project":
+        return render_project_markdown(result)
     if result.environment.get("scan_type") == "code":
         return render_code_markdown(result)
     if result.environment.get("scan_type") in ("gcp", "aws"):

@@ -127,7 +127,7 @@ def render_markdown(result: ScanResult) -> str:
     """Render a scan result as the Markdown report (code or endpoint layout)."""
     if result.environment.get("scan_type") == "code":
         return render_code_markdown(result)
-    return _render_endpoint_markdown(result)  # also handles gcp scans
+    return _render_endpoint_markdown(result)  # also handles cloud and project scans
 
 
 def summarize(result: ScanResult, *, include_tests: bool = False) -> dict:

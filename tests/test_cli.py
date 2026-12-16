@@ -102,7 +102,9 @@ def test_simple_no_open_and_out_extension(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: pytest.fail("opened"))
     md = tmp_path / "r.md"
     assert cli.main([str(repo), "--out", str(md), "--no-open"]) == 0
-    assert md.read_text().startswith("# shorcheck code report")
+    text = md.read_text()
+    assert text.startswith("# shorcheck project report")
+    assert "## Code: " in text and "| Live endpoints | skipped |" in text
     js = tmp_path / "r.json"
     assert cli.main(["code", str(repo), "--out", str(js)]) == 0
     assert '"tool": "shorcheck"' in js.read_text()

@@ -65,10 +65,16 @@ class _Scan:
         self.multi_repo = len(self.repos) > 1
         self.findings = scan.get("findings", [])
 
+    def kind(self, f: dict[str, Any]) -> str:
+        """The kind of scan a finding comes from (a project scan holds several)."""
+        if self.type == "project":
+            return (f.get("properties") or {}).get("scan") or "code"
+        return self.type
+
     def subject(self, f: dict[str, Any]) -> str:
         """What the finding is about, stable across scans."""
         props = f.get("properties") or {}
-        if self.type == "code":
+        if self.kind(f) == "code":
             repo = props.get("repo", "")
             prefix = (self.repos.get(repo, {}).get("properties") or {}).get("path_in_repo") or ""
             where = f"{prefix}{props.get('path', '')}"
@@ -88,24 +94,30 @@ class _Scan:
 
     def scope(self, f: dict[str, Any]) -> str:
         """The thing that has to be scanned again to tell whether ``f`` is fixed."""
-        if self.type == "code":
-            return (f.get("properties") or {}).get("repo", "")
-        if self.type in ("gcp", "aws"):
-            prefix = f"{self.type}:"
-            return f["asset_id"].split(":")[1] if f["asset_id"].startswith(prefix) else ""
-        subject = self.subject(f)
-        return subject.split("@", 1)[1] if subject.startswith("cert@") else f["asset_id"]
+        kind = self.kind(f)
+        if kind == "code":
+            scope = (f.get("properties") or {}).get("repo", "")
+        elif kind in ("gcp", "aws"):
+            prefix = f"{kind}:"
+            scope = f["asset_id"].split(":")[1] if f["asset_id"].startswith(prefix) else ""
+        else:
+            subject = self.subject(f)
+            scope = subject.split("@", 1)[1] if subject.startswith("cert@") else f["asset_id"]
+        return f"{kind}\x1f{scope}"
 
     def scope_state(self, scope: str) -> str:
         """``ok``, ``failed`` (scanned, but not completely) or ``absent``."""
-        if self.type == "code":
+        kind, _, scope = scope.partition("\x1f")
+        if kind == "code":
+            if not self.repos:
+                return "absent"
             if scope in self.repos or (not self.multi_repo and len(self.repos) == 1):
                 return "ok"
             return "failed" if self.errors else "absent"
-        if self.type in ("gcp", "aws"):
-            project = self.assets.get(f"{self.type}:{scope}")
+        if kind in ("gcp", "aws"):
+            project = self.assets.get(f"{kind}:{scope}")
             if not project:
-                return "failed" if scope in self.errors else "absent"
+                return "failed" if any(scope in k for k in self.errors) else "absent"
             statuses = (project.get("properties") or {}).get("collectors") or {}
             return "ok" if all(s.get("status") == "ok" for s in statuses.values()) else "failed"
         asset = self.assets.get(scope)
@@ -147,7 +159,7 @@ def compare(result: ScanResult, baseline: dict[str, Any]) -> dict[str, Any]:
             if _RANK.get(f["severity"], 9) < _RANK.get(old["severity"], 9):
                 state = UPDATED
                 obj.properties["baseline_severity"] = old["severity"]
-            if current.type == "code":
+            if current.kind(f) == "code":
                 left = Counter(_line_key(e) for e in old.get("evidence", []))
                 new_lines = []
                 for e in f.get("evidence", []):

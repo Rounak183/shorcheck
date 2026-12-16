@@ -21,6 +21,8 @@ JWT = "HYG-CODE-JWT-001"  # JWT alg "none" or signature verification switched of
 CIPHER = "HYG-CODE-CIPHER-001"  # DES / 3DES / RC4 / Blowfish
 DB = "HYG-CODE-DB-001"  # database connection with TLS disabled or optional
 SECRET = "HYG-SECRET-001"  # private key committed to the repository
+DEP = "HYG-DEP-001"  # crypto dependency that is unmaintained or deprecated
+DEP_TLS = "PQC-DEP-TLS-001"  # TLS stack too old for hybrid post-quantum key exchange
 
 # What each rule means for the inventory entry (CryptoUse) it creates.
 PURPOSE = {
@@ -33,6 +35,8 @@ PURPOSE = {
     CIPHER: Purpose.SYMMETRIC,
     DB: Purpose.PROTOCOL,
     SECRET: Purpose.KEY_MATERIAL,
+    DEP: Purpose.LIBRARY,
+    DEP_TLS: Purpose.LIBRARY,
 }
 QUANTUM = {
     KEX: QuantumRisk.HIGH,
@@ -44,6 +48,8 @@ QUANTUM = {
     CIPHER: QuantumRisk.LOW,
     DB: QuantumRisk.NONE,
     SECRET: QuantumRisk.NONE,
+    DEP: QuantumRisk.NONE,
+    DEP_TLS: QuantumRisk.HIGH,
 }
 
 
@@ -63,6 +69,7 @@ class Hit:
     snippet: str
     note: str = ""
     non_security: bool = False  # e.g. md5(usedforsecurity=False), cache keys
+    transitive: bool = False  # a dependency seen only in a lockfile (or go.mod indirect)
     purpose: Purpose | None = None  # default: PURPOSE[rule_id]
     quantum_risk: QuantumRisk | None = None  # default: QUANTUM[rule_id]
 

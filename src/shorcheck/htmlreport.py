@@ -26,6 +26,7 @@ _SCAN_LABEL = {
     "gcp": "Google Cloud",
     "aws": "AWS",
     "endpoints": "Live endpoints",
+    "project": "Project",
 }
 
 
@@ -88,9 +89,12 @@ def _algorithm(f: Finding) -> str:
 
 
 def _finding_view(i: int, f: Finding, assets: dict[str, Asset]) -> dict:
+    from .project import KIND_LABEL, source_of
+
     p = f.properties
     a = assets.get(f.asset_id)
     return {
+        "source": KIND_LABEL.get(source_of(f), source_of(f)) if "scan" in p else "",
         "n": i,
         "rule": f.rule_id,
         "title": _clip(f.title),
@@ -267,13 +271,32 @@ def build_view(result: ScanResult) -> dict:
         "errors": {_clip(k, 200): _clip(v, 400) for k, v in (env.get("errors") or {}).items()},
         "notes": [_clip(x, 400) for x in (env.get("notes") or [])],
     }
-    if stype == "endpoints":
+    types = {a.type for a in result.assets}
+    if stype == "endpoints" or AssetType.ENDPOINT in types:
         view["endpoints"] = _endpoint_rows(result, assets)
-    if stype in ("gcp", "aws"):
+    if stype in ("gcp", "aws") or AssetType.TLS_POLICY in types:
         view["policies"] = _policy_rows(result)
-        view["regions"] = env.get("regions") or []
-    if stype == "code":
+        regions = list(env.get("regions") or [])
+        for part in env.get("parts") or []:
+            regions += [r for r in part["environment"].get("regions") or [] if r not in regions]
+        view["regions"] = regions
+    if env.get("coverage"):
+        view["coverage"] = [
+            {
+                "check": _clip(c.get("check"), 40),
+                "status": c.get("status", ""),
+                "detail": _clip(c.get("detail"), 300),
+            }
+            for c in env["coverage"]
+        ]
+    if stype == "code" or AssetType.REPOSITORY in types:
         repos = [a for a in result.assets if a.type == AssetType.REPOSITORY]
+        deps = [a.properties.get("dependencies") or {} for a in repos]
+        view["dependencies"] = {
+            "manifests": sum(len(d.get("manifests") or []) for d in deps),
+            "packages": sum(d.get("packages", 0) for d in deps),
+            "libraries": sum(d.get("crypto_libraries", 0) for d in deps),
+        }
         view["files_scanned"] = sum(a.properties.get("files_scanned") or 0 for a in repos)
         langs: Counter = Counter()
         for a in repos:
@@ -409,6 +432,13 @@ border-bottom:1px solid var(--line);cursor:pointer;align-items:start}
 .allclear .mark{flex:none;width:40px;height:40px;border-radius:50%;background:var(--q-none);color:#fff;
 display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
 .allclear h2{font-size:18px;margin:2px 0 6px}.allclear p{margin:4px 0;color:var(--text-2);max-width:820px}
+.cov{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px}
+.cov .card{padding:12px 14px}
+.cov .st{font-weight:600;display:flex;gap:7px;align-items:center}
+.cov .ic{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+font-size:11px;font-weight:700;color:#fff;flex:none}
+.cov .done .ic{background:var(--q-none)}.cov .skipped .ic{background:var(--text-3)}.cov .failed .ic{background:var(--crit)}
+.cov .d{color:var(--text-2);font-size:12.5px;margin-top:4px;overflow-wrap:anywhere}
 .foot{margin-top:28px;color:var(--text-3);font-size:12px}
 .foot li{margin:3px 0}
 .tip{position:fixed;pointer-events:none;background:var(--text);color:var(--bg);font-size:12px;
@@ -462,10 +492,22 @@ $("#targets").textContent = D.repos && D.repos.length ? D.repos.map(r => r.name)
 const sub = $("#meta");
 sub.append(el("span", {}, `shorcheck ${D.version}`), el("span", {}, D.finished_at.replace("T"," ").replace("Z"," UTC")));
 if (D.files_scanned) sub.append(el("span", {}, `${D.files_scanned} files scanned`));
+if (D.dependencies && D.dependencies.packages) sub.append(el("span", {}, `${D.dependencies.packages} dependencies`));
 if (D.regions && D.regions.length) sub.append(el("span", {}, `${D.regions.length} regions`));
 if (D.repos) for (const r of D.repos) if (r.commit) sub.append(el("span", {class:"mono"}, `${r.name}@${r.commit}`));
 
 for (const [k, v] of Object.entries(D.errors)) $("#errors").append(el("div", {class:"err"}, el("b", {}, "Could not scan "), el("code", {}, k), ": ", v));
+
+// what was checked (project scans)
+if (D.coverage) {
+  const box = $("#coverage");
+  const icon = {done:"✓", skipped:"–", failed:"!"};
+  box.before(el("div", {class:"section", style:"margin-top:0"}, el("h2", {}, "What was checked")));
+  for (const c of D.coverage) box.append(el("div", {class:`card ${c.status}`},
+    el("div", {class:"st"}, el("span", {class:"ic", "aria-hidden":"true"}, icon[c.status] || "?"), c.check,
+      el("span", {class:"count"}, c.status)),
+    el("div", {class:"d"}, c.detail)));
+} else $("#coverage").remove();
 
 // KPIs
 const counted = D.findings.filter(f => D.include_tests || !f.test);
@@ -504,14 +546,19 @@ if (D.baseline) {
 const allClear = !D.baseline && D.counted === 0 && !Object.keys(D.errors).length;
 if (allClear) {
   const langs = D.languages ? Object.entries(D.languages).map(([l, n]) => `${n} ${l}`).join(", ") : "";
-  const what = D.scan_type === "code"
+  const done = (D.coverage || []).filter(c => c.status === "done").map(c => c.check.toLowerCase());
+  const skipped = (D.coverage || []).filter(c => c.status !== "done").map(c => c.check.toLowerCase());
+  const what = D.scan_type === "project"
+    ? `No quantum-vulnerable or weak cryptography found in ${done.join(", ") || "what was checked"}.` +
+      (skipped.length ? ` Not checked: ${skipped.join(", ")} (see “What was checked” above).` : "")
+    : D.scan_type === "code"
     ? `shorcheck read ${D.files_scanned} files${langs ? " (" + langs + ")" : ""} and found no quantum-vulnerable or weak cryptography in production code.`
     : `No findings across ${D.assets} assets.`;
   const box = el("div", {class:"card allclear"}, el("div", {class:"mark", "aria-hidden":"true"}, "✓"),
     el("div", {}, el("h2", {}, "No findings"), el("p", {}, what),
       D.tests_excluded ? el("p", {}, `${D.tests_excluded} finding(s) in test code are not counted: click “include test code” below to see them.`) : null,
       D.inventory.length ? el("p", {}, "The inventory below lists the cryptography that was seen, and why each use is not a finding.") : null,
-      D.scan_type === "code" ? el("p", {}, "Not covered by a code scan: TLS at the load balancer or ingress, dependencies, and algorithms chosen at runtime. Check deployed endpoints with “shorcheck scan” and cloud settings with “shorcheck aws” or “shorcheck gcp”.") : null));
+      D.scan_type === "code" ? el("p", {}, "Not covered by a code scan: TLS at the load balancer or ingress, cloud settings, and algorithms chosen at runtime. Run “shorcheck <folder>” (without “code”) to also check the hostnames the project serves and its AWS or Google Cloud account.") : null));
   $("#kpis").after(box);
   for (const id of ["#risk-chart", "#bars-chart"]) $(id).closest(".grid").remove();
 }
@@ -546,7 +593,13 @@ function bars(target, pairs, max){
   target.append(g);
 }
 const sortPairs = o => Object.entries(o).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-if (allClear) { /* no charts */ } else if (D.scan_type === "code") {
+if (allClear) { /* no charts */ } else if (D.scan_type === "project") {
+  $("#bars-title").textContent = "Top issues";
+  $("#bars-desc").textContent = "Findings grouped by rule.";
+  bars($("#bars-chart"), sortPairs(counted.reduce((m, f) => (m[f.title] = (m[f.title]||0)+1, m), {})));
+  $("#bars2-title").textContent = "By source";
+  bars($("#bars2-chart"), sortPairs(cnt(counted, "source")));
+} else if (D.scan_type === "code") {
   $("#bars-title").textContent = "Algorithms found";
   $("#bars-desc").textContent = "Findings by the algorithm they flag (production code).";
   bars($("#bars-chart"), sortPairs(cnt(counted.filter(f => f.algorithm), "algorithm")));
@@ -586,8 +639,10 @@ if (D.endpoints && D.endpoints.length) {
       el("td", {}, e.findings)));
   }
   t.append(tb); mx.append(t);
-} else if (D.policies && D.policies.length) {
-  $("#matrix-title").textContent = "TLS policies";
+} else { $("#matrix-section").remove(); }
+const px = $("#policies");
+if (D.policies && D.policies.length) {
+  $("#policies-title").textContent = "Cloud TLS policies";
   const t = el("table", {}, el("thead", {}, el("tr", {}, ["Policy","Service","Region","Min TLS","PQ key exchange","Used by","Findings"].map(h => el("th", {}, h)))));
   const tb = el("tbody");
   for (const p of D.policies) tb.append(el("tr", {},
@@ -595,8 +650,8 @@ if (D.endpoints && D.endpoints.length) {
     el("td", {}, status(modernTls(p.min_tls) ? "ok" : p.min_tls, p.min_tls || "?", ["ok"])),
     el("td", {}, p.pq === true ? status("y","yes",["y"]) : p.pq === false ? status("n","no",["y"]) : el("span",{class:"na"},"unknown")),
     el("td", {}, p.used_by), el("td", {}, p.findings)));
-  t.append(tb); mx.append(t);
-} else { $("#matrix-section").remove(); }
+  t.append(tb); px.append(t);
+} else { $("#policies-section").remove(); }
 
 // baseline fixed list
 if (D.baseline && D.baseline.fixed.length) {
@@ -607,7 +662,7 @@ if (D.baseline && D.baseline.fixed.length) {
 } else $("#fixed").remove();
 
 // findings list with filters
-const state = {sev: new Set(), risk: new Set(), q: "", tests: D.include_tests, onlyNew: false};
+const state = {sev: new Set(), risk: new Set(), src: new Set(), q: "", tests: D.include_tests, onlyNew: false};
 const fbox = $("#filters"), list = $("#flist"), shown = $("#shown");
 function chipRow(values, key, varmap, countOf){
   for (const v of values) { const n = countOf[v] || 0; if (!n) continue;
@@ -615,10 +670,11 @@ function chipRow(values, key, varmap, countOf){
     c.addEventListener("click", () => { state[key].has(v) ? state[key].delete(v) : state[key].add(v); c.setAttribute("aria-pressed", state[key].has(v)); draw(); });
     fbox.append(c); }
 }
-const allSev = cnt(D.findings, "severity"), allRisk = cnt(D.findings, "risk");
+const allSev = cnt(D.findings, "severity"), allRisk = cnt(D.findings, "risk"), allSrc = cnt(D.findings.filter(f => f.source), "source");
+const SRC_VAR = {}; for (const k of Object.keys(allSrc)) SRC_VAR[k] = "--text-3";
 function recount(){
   const pool = D.findings.filter(f => state.tests || !f.test);
-  const by = {sev: cnt(pool, "severity"), risk: cnt(pool, "risk")};
+  const by = {sev: cnt(pool, "severity"), risk: cnt(pool, "risk"), src: cnt(pool, "source")};
   for (const c of fbox.querySelectorAll("button[data-key]")) {
     const n = by[c.dataset.key][c.dataset.v] || 0;
     $(".c", c).textContent = n;
@@ -629,6 +685,8 @@ fbox.append(el("span", {class:"count"}, "Severity"));
 chipRow(SEV, "sev", SEV_VAR, allSev);
 fbox.append(el("span", {class:"sep"}), el("span", {class:"count"}, "Quantum risk"));
 chipRow(RISK, "risk", RISK_VAR, allRisk);
+if (Object.keys(allSrc).length > 1) { fbox.append(el("span", {class:"sep"}), el("span", {class:"count"}, "Source"));
+  chipRow(Object.keys(allSrc).sort(), "src", SRC_VAR, allSrc); }
 if (D.tests_excluded) { fbox.append(el("span", {class:"sep"}));
   const c = el("button", {class:"chip", type:"button", "aria-pressed":String(state.tests)}, "include test code", el("span", {class:"c"}, D.tests_excluded));
   c.addEventListener("click", () => { state.tests = !state.tests; c.setAttribute("aria-pressed", state.tests); draw(); }); fbox.append(c); }
@@ -662,8 +720,9 @@ function draw(){
     (state.tests || !f.test) &&
     (!state.sev.size || state.sev.has(f.severity)) &&
     (!state.risk.size || state.risk.has(f.risk)) &&
+    (!state.src.size || state.src.has(f.source)) &&
     (!state.onlyNew || f.baseline === "new" || f.baseline === "updated") &&
-    (!state.q || [f.rule, f.title, f.where, f.algorithm, f.owner, f.asset].join(" ").toLowerCase().includes(state.q)));
+    (!state.q || [f.rule, f.title, f.where, f.algorithm, f.owner, f.asset, f.source].join(" ").toLowerCase().includes(state.q)));
   rows.sort((a, b) => SEV.indexOf(a.severity) - SEV.indexOf(b.severity) || RISK.indexOf(a.risk) - RISK.indexOf(b.risk) || a.n - b.n);
   shown.textContent = `${rows.length} shown`;
   if (!rows.length) {
@@ -672,6 +731,7 @@ function draw(){
   }
   for (const f of rows) {
     const tags = [];
+    if (f.source) tags.push(el("span", {class:"tag"}, f.source));
     if (f.baseline === "new") tags.push(el("span", {class:"tag new"}, "new"));
     if (f.baseline === "updated") tags.push(el("span", {class:"tag new"}, "worse"));
     if (f.test) tags.push(el("span", {class:"tag"}, "test"));
@@ -733,6 +793,7 @@ _PAGE = """<!DOCTYPE html>
   <button class="theme" id="theme" type="button">Light / dark</button>
 </header>
 <div id="errors"></div>
+<div class="cov" id="coverage" aria-label="What was checked"></div>
 <div class="grid kpis" id="kpis"></div>
 <div class="grid two">
   <div class="card"><h2>Findings by quantum risk</h2>
@@ -750,6 +811,7 @@ _PAGE = """<!DOCTYPE html>
   <p class="desc">Every public-key algorithm use found, by quantum risk: red breaks first, green is already post-quantum.</p>
   <div id="mix-chart"></div></div>
 <div id="matrix-section"><div class="section"><h2 id="matrix-title"></h2></div><div class="card" id="matrix" style="padding:4px 8px;overflow-x:auto"></div></div>
+<div id="policies-section"><div class="section"><h2 id="policies-title"></h2></div><div class="card" id="policies" style="padding:4px 8px;overflow-x:auto"></div></div>
 <div class="card" id="fixed" style="margin-top:14px"></div>
 <div class="section"><h2>Findings</h2><span class="count" id="shown"></span></div>
 <div class="filters" id="filters"></div>

@@ -20,6 +20,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .deps import MAX_MANIFEST_BYTES, manifest_kind
+
 MAX_FILE_BYTES = 1_000_000  # bigger files are almost always generated or data
 
 # Folders that hold third-party or generated code. Findings there belong to
@@ -120,7 +122,8 @@ def code_kind(rel_path: str) -> str:
     name = parts[-1]
     if any(_is_test_dir(d) for d in dirs) or _TEST_FILE.search(name):
         return "test"
-    if any(d in EXAMPLE_DIRS for d in dirs) or Path(name).suffix.lower() in DOC_SUFFIXES:
+    doc = Path(name).suffix.lower() in DOC_SUFFIXES and manifest_kind(rel_path) is None
+    if any(d in EXAMPLE_DIRS for d in dirs) or doc:
         return "example"
     return "production"
 
@@ -166,6 +169,7 @@ class WalkStats:
     skipped_large: int = 0
     skipped_binary: int = 0
     skipped_minified: int = 0
+    skipped_reports: int = 0
     by_language: dict[str, int] = field(default_factory=dict)
 
 
@@ -188,6 +192,24 @@ def _is_worktree(parent: Path, name: str) -> bool:
     return False
 
 
+def is_own_report(rel_path: str, text: str) -> bool:
+    """A report shorcheck wrote (saved next to the code by ``shorcheck .``): not code.
+
+    Its redacted snippets would otherwise be matched again on the next scan.
+    """
+    name = rel_path.rsplit("/", 1)[-1].lower()
+    head = text[:3000]
+    if name.endswith((".html", ".htm")):
+        return 'id="shorcheck-data"' in text
+    if name.endswith(".md"):
+        return head.startswith("# shorcheck")
+    if name.endswith((".json", ".sarif")):
+        return '"tool": "shorcheck"' in head or (
+            '"shorcheck"' in head and ("sarif" in head or "CycloneDX" in head)
+        )
+    return False
+
+
 def walk(root: Path, stats: WalkStats) -> Iterator[SourceFile]:
     """Yield every text file under ``root`` worth scanning. Symlinks are not followed."""
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -203,8 +225,9 @@ def walk(root: Path, stats: WalkStats) -> Iterator[SourceFile]:
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(root).as_posix()
+            manifest = manifest_kind(rel) is not None
             try:
-                if path.stat().st_size > MAX_FILE_BYTES:
+                if path.stat().st_size > (MAX_MANIFEST_BYTES if manifest else MAX_FILE_BYTES):
                     stats.skipped_large += 1
                     continue
                 data = path.read_bytes()
@@ -214,7 +237,10 @@ def walk(root: Path, stats: WalkStats) -> Iterator[SourceFile]:
                 stats.skipped_binary += 1
                 continue
             text = data.decode("utf-8", errors="replace")
-            if is_minified(rel, text):
+            if is_own_report(rel, text):
+                stats.skipped_reports += 1
+                continue
+            if not manifest and is_minified(rel, text):
                 stats.skipped_minified += 1
                 continue
             lang = language(rel)

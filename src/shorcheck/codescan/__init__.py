@@ -35,8 +35,10 @@ from ..model import (
     Severity,
     utc_now,
 )
+from . import deps as depscan
 from . import regex_detectors as rx
-from .hits import HASH, KEX, PQ, SECRET, Hit
+from .discover import Discovery, discover_file
+from .hits import DEP, DEP_TLS, HASH, KEX, PQ, SECRET, Hit
 from .python_detector import detect_python
 from .rules import CODE_RULES
 from .source import (
@@ -66,8 +68,10 @@ LIMITATIONS = [
     "Scala and configuration files are matched line by line with regular expressions "
     "(less precise). Other languages (C#, PHP, Ruby, Swift, C/C++, Rust) only get the "
     "generic checks: committed private keys, database TLS settings and server config.",
-    "Dependencies are not scanned (vendored folders and node_modules are skipped), "
-    "and nothing from the repository is executed or installed.",
+    "Dependencies are read from manifests and lockfiles (Python, Node, Go, Maven/Gradle, "
+    "Rust; not Ruby, PHP or .NET): crypto libraries are listed, and flagged only when "
+    "unmaintained or superseded. This is not a CVE scan. Vendored folders and "
+    "node_modules are skipped, and nothing from the repository is executed or installed.",
 ]
 
 
@@ -137,22 +141,39 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
         )
         files: list[Asset] = []
         findings: list[Finding] = []
+        discovery = Discovery()
+        manifests: list[tuple] = []  # handled after the walk: dependencies are de-duplicated
+
+        def owner_of(rel: str) -> Owner:
+            co = codeowners_for(rel, codeowners) if codeowners else []
+            return Owner(OwnerKind.TEAM, ", ".join(co), "from CODEOWNERS") if co else repo_owner
+
         for f in walk(root, stats):
             hits, err = detect_file(f.rel_path, f.text, f.language)
             if err:
                 parse_errors.append(f"{f.rel_path}: {err}")
+            mkind = depscan.manifest_kind(f.rel_path)
+            if mkind:
+                found, go = depscan.parse(mkind, f.text)
+                manifests.append((f.rel_path, f.kind, mkind, found, go, hits))
+                continue
+            if f.kind == "production":
+                discovery.merge(discover_file(f.rel_path, f.text))
             if not hits:
                 continue
-            file_owner = repo_owner
-            co = codeowners_for(f.rel_path, codeowners) if codeowners else []
-            if co:
-                file_owner = Owner(OwnerKind.TEAM, ", ".join(co), "from CODEOWNERS")
             asset, file_findings = to_inventory(
-                name, source, sha, f.rel_path, f.kind, hits, file_owner
+                name, source, sha, f.rel_path, f.kind, hits, owner_of(f.rel_path)
             )
             files.append(asset)
             findings += file_findings
+        dep_summary = _dependencies(manifests, discovery)
+        for rel, kind, hits in dep_summary.pop("_hits"):
+            asset, file_findings = to_inventory(name, source, sha, rel, kind, hits, owner_of(rel))
+            files.append(asset)
+            findings += file_findings
     repo.properties.update(
+        dependencies=dep_summary,
+        discovered=discovery.as_dict(),
         files_scanned=stats.files_scanned,
         files_by_language=stats.by_language,
         skipped={
@@ -160,6 +181,7 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
             "larger_than_1mb": stats.skipped_large,
             "binary": stats.skipped_binary,
             "minified": stats.skipped_minified,
+            "shorcheck_reports": stats.skipped_reports,
         },
         parse_errors=parse_errors[:50],
         parse_error_count=len(parse_errors),
@@ -175,6 +197,59 @@ def scan_repository(source: str, owner: str | None = None) -> tuple[list[Asset],
         )
     )
     return [repo, *files], findings
+
+
+def _dependencies(manifests: list[tuple], discovery: Discovery) -> dict:
+    """Turn the manifests into hits, one entry per (ecosystem, package).
+
+    A package declared in a manifest is reported there; one only in a lockfile is
+    reported in the lockfile (it may be transitive). Production manifests win over
+    test and example ones. Cloud SDKs among the dependencies go into ``discovery``.
+    """
+    order = {"production": 0, "example": 1, "test": 2}
+    manifests = sorted(
+        manifests, key=lambda m: (order.get(m[1], 3), depscan.is_lockfile(m[2]), m[0])
+    )
+    chosen: dict[tuple[str, str], tuple[str, depscan.Dep]] = {}
+    versions: dict[tuple[str, str], str] = {}
+    for rel, _kind, _mkind, found, _go, _hits in manifests:
+        for d in found:
+            key = (d.ecosystem, d.name)
+            if d.version:
+                versions.setdefault(key, d.version)
+            chosen.setdefault(key, (rel, d))
+    per_file: dict[str, list[Hit]] = {}
+    libraries = 0
+    for key, (rel, d) in chosen.items():
+        lib = depscan.lookup(d)
+        if lib is None:
+            continue
+        if not d.version and versions.get(key):
+            d.version = versions[key]
+        libraries += 1
+        per_file.setdefault(rel, []).append(depscan.dep_hit(d, lib))
+    production = [
+        d for rel, kind, _m, found, _g, _h in manifests if kind == "production" for d in found
+    ]
+    signals = depscan.cloud_signals(production)
+    for cloud in ("aws", "gcp"):
+        for sdk in signals[cloud][:3]:
+            entry = f"{sdk} (dependency)"
+            if entry not in getattr(discovery, cloud):
+                getattr(discovery, cloud).append(entry)
+    out_hits = []
+    for rel, kind, _mkind, _found, go, hits in manifests:
+        extra = list(hits) + per_file.get(rel, [])
+        if go and kind == "production":
+            extra.append(depscan.go_tls_hit(go))
+        if extra:
+            out_hits.append((rel, kind, extra))
+    return {
+        "manifests": [m[0] for m in manifests][:100],
+        "packages": len(chosen),
+        "crypto_libraries": libraries,
+        "_hits": out_hits,
+    }
 
 
 def to_inventory(
@@ -253,6 +328,11 @@ def to_inventory(
                 "classical half of a hybrid key exchange; check that no classical-only "
                 "path remains."
             )
+        if rule_id in (DEP, DEP_TLS):
+            notes = "; ".join(dict.fromkeys(h.note for h, _ in items if h.note))
+            description += f" Here: {notes}."
+            if all(h.transitive for h, _ in items):
+                severity = Severity.LOW
         if rule_id == SECRET and kind == "example":
             severity = Severity.LOW
             description += (

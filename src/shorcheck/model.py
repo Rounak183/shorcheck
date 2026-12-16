@@ -54,6 +54,7 @@ class Purpose(str, Enum):
     HASH = "hash"
     PROTOCOL = "protocol"
     KEY_MATERIAL = "key-material"  # a private key stored somewhere it should not be
+    LIBRARY = "library"  # a dependency that provides cryptography (not a use of it)
 
 
 class QuantumRisk(str, Enum):

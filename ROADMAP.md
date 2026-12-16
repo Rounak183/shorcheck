@@ -26,6 +26,13 @@ configuration, so teams can see where classical crypto lives in their repos.
 Next small steps: per-repo overrides for test folders (`.shorcheck.toml`),
 call-level Go detection. Java/Kotlin/Scala and Spring/Tomcat TLS config: **done in
 0.9.0** (JCA `getInstance` calls, BouncyCastle, OkHttp, jjwt/Nimbus/auth0 JWT).
+Dependency scan (manifests and lockfiles for Python, Node, Go, Maven/Gradle, Rust;
+crypto libraries in the inventory and the CBOM, unmaintained ones and Go < 1.24
+flagged): **done in 0.11.0**. Still to do: Ruby, PHP and .NET manifests.
+
+One command for a whole project (`shorcheck .`: code, dependencies, the hostnames
+the repo serves and its AWS / Google Cloud account, asking first, in one report
+with a "What was checked" summary): **done in 0.11.0**.
 
 ## M2: Google Cloud collectors
 
