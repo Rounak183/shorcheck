@@ -11,15 +11,25 @@ the AWS managed ``SecurityAudit`` policy also covers it.
 from __future__ import annotations
 
 import platform
+from types import SimpleNamespace
 
 from .. import __version__
 from ..model import Asset, AssetType, Evidence, Owner, OwnerKind, ScanResult, Severity, utc_now
 from ..rules import evaluate
-from .client import ApiError, AwsClient, CredentialsError
+from .client import ApiError, AwsClient, CredentialsError, known_profiles
 from .collectors import COLLECTORS, PERMISSIONS, Context, link_certificates, run_collectors
 from .rules import evaluate_aws
 
-__all__ = ["COLLECTORS", "PERMISSIONS", "ApiError", "AwsClient", "CredentialsError", "scan_aws"]
+__all__ = [
+    "COLLECTORS",
+    "PERMISSIONS",
+    "ApiError",
+    "AwsClient",
+    "CredentialsError",
+    "known_profiles",
+    "scan_aws",
+    "scan_aws_accounts",
+]
 
 LIMITATIONS = [
     "Reads configuration, not traffic. Whether post-quantum key exchange is negotiated "
@@ -213,6 +223,109 @@ def scan_aws(
             "api_calls": client.calls if client else 0,
             "limitations": LIMITATIONS,
             **({"notes": ctx.notes} if not errors and ctx.notes else {}),
+            **({"errors": errors} if errors else {}),
+        },
+        assets=assets,
+        findings=findings,
+    )
+
+
+def scan_aws_accounts(
+    profiles: list[str],
+    *,
+    regions: list[str] | None = None,
+    owner: str | None = None,
+    only: list[str] | None = None,
+    probe_endpoints: bool = True,
+) -> ScanResult:
+    """Scan several AWS accounts (one profile each) into one result.
+
+    A project often spans accounts: one it is deployed to, one for development
+    data, one for production. Each account is read on its own; the AWS service
+    endpoints in use are tested once for all of them. Every asset and finding
+    carries ``properties["aws_profile"]`` so reports can tell the accounts apart.
+    """
+    if len(profiles) == 1:
+        return scan_aws(
+            profile=profiles[0],
+            regions=regions,
+            owner=owner,
+            only=only,
+            probe_endpoints=probe_endpoints,
+        )
+    started = utc_now()
+    results = [
+        scan_aws(profile=p, regions=regions, owner=owner, only=only, probe_endpoints=False)
+        for p in profiles
+    ]
+    assets: list[Asset] = []
+    findings: list = []
+    errors: dict[str, str] = {}
+    notes: list[str] = []
+    accounts: list[dict] = []
+    seen: dict[str, str] = {}
+    for profile, r in zip(profiles, results, strict=True):
+        acct = r.targets[0].removeprefix("aws://") if r.targets else "unknown"
+        if acct != "unknown" and acct in seen:
+            notes.append(f"{profile} is the same account ({acct}) as {seen[acct]}: read once.")
+            continue
+        seen[acct] = profile
+        for a in r.assets:
+            a.properties["aws_profile"] = profile
+        for f in r.findings:
+            f.properties["aws_profile"] = profile
+        assets += r.assets
+        findings += r.findings
+        errors.update(r.environment.get("errors") or {})
+        notes += [f"{profile}: {n}" for n in r.environment.get("notes") or []]
+        accounts.append(
+            {
+                "profile": profile,
+                "account": acct,
+                "regions": r.environment.get("regions") or [],
+                "findings": len(r.findings),
+                **(
+                    {"error": next(iter(r.environment["errors"].values()))}
+                    if r.environment.get("errors")
+                    else {}
+                ),
+            }
+        )
+    if probe_endpoints:
+        status = SimpleNamespace(status={})
+        ep_assets, ep_findings = probe_service_endpoints(status, assets)  # type: ignore[arg-type]
+        first = next((a for a in assets if a.type == AssetType.CLOUD_PROJECT), None)
+        if first is not None:
+            st = status.status["service-endpoints"]
+            first.properties["collectors"]["service-endpoints"] = st
+            first.evidence.append(
+                Evidence(
+                    method="aws-collector:service-endpoints",
+                    target="AWS service endpoints",
+                    timestamp=utc_now(),
+                    result=st,
+                    ok=True,
+                )
+            )
+        assets += ep_assets
+        findings += ep_findings
+    findings.sort(key=lambda f: (f.severity.rank, f.asset_id, f.rule_id))
+    seen_regions = sorted({x for a in accounts for x in a["regions"]})
+    return ScanResult(
+        tool="shorcheck",
+        version=__version__,
+        started_at=started,
+        finished_at=utc_now(),
+        targets=[f"aws://{a['account']}" for a in accounts],
+        environment={
+            "scan_type": "aws",
+            "python": platform.python_version(),
+            "credentials": "AWS profiles " + ", ".join(profiles),
+            "regions": seen_regions,
+            "accounts": accounts,
+            "api_calls": sum(r.environment.get("api_calls") or 0 for r in results),
+            "limitations": LIMITATIONS,
+            **({"notes": notes} if notes else {}),
             **({"errors": errors} if errors else {}),
         },
         assets=assets,

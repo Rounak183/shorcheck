@@ -284,13 +284,14 @@ def test_project_scan_asks_in_a_terminal(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "scan", lambda *a, **k: pytest.fail("probed after a no"))
     called = {}
 
-    def fake_aws(profile=None, regions=None, owner=None, only=None):
+    def fake_aws(profile=None, regions=None, owner=None, only=None, **kw):
         called.update(profile=profile, regions=regions)
         return ScanResult("shorcheck", "0", "t0", "t1", [], {"scan_type": "aws"}, [], [])
 
     import shorcheck.aws
 
     monkeypatch.setattr(shorcheck.aws, "scan_aws", fake_aws)
+    monkeypatch.setattr(shorcheck.aws, "known_profiles", lambda: ["sandbox"])
     out = tmp_path / "r.json"
     assert cli.main([str(repo), "--out", str(out)]) == 0
     assert called == {"profile": "sandbox", "regions": ["eu-west-1"]}
@@ -509,3 +510,45 @@ def test_terraform_gcp_data_settings(tmp_path):
     ]
     uses = {c.algorithm for a in r.assets for c in a.crypto_uses}
     assert {"AES-256 (Cloud Storage at rest)", "AES-256 (Firestore at rest)"} <= uses
+
+
+def test_project_scan_several_aws_accounts(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, {"infra/main.tf": 'provider "aws" {\n  region = "eu-west-1"\n}\n'})
+    # a typo is asked again; then two accounts, default regions
+    answers = iter(["dploy", "deploy, data", ""])
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_ask", lambda q, default="": next(answers) or default)
+    scanned = []
+
+    def fake_aws(profile=None, regions=None, owner=None, only=None, **kw):
+        scanned.append(profile)
+        acct = {"deploy": "111111111111", "data": "222222222222"}[profile]
+        env = {"scan_type": "aws", "regions": regions}
+        if profile == "data":
+            env["errors"] = {"data": "token expired: run aws sso login"}
+            return ScanResult("shorcheck", "0", "t0", "t1", ["aws://unknown"], env, [], [])
+        return ScanResult("shorcheck", "0", "t0", "t1", [f"aws://{acct}"], env, [], [])
+
+    import shorcheck.aws
+
+    monkeypatch.setattr(shorcheck.aws, "scan_aws", fake_aws)
+    monkeypatch.setattr(shorcheck.aws, "known_profiles", lambda: ["deploy", "data"])
+    out = tmp_path / "r.json"
+    assert cli.main([str(repo), "--out", str(out)]) == 0
+    assert scanned == ["deploy", "data"]
+    cov = {c["check"]: c for c in json.loads(out.read_text())["environment"]["coverage"]}
+    assert cov["AWS · deploy"]["status"] == "done"
+    assert "account 111111111111" in cov["AWS · deploy"]["detail"]
+    assert cov["AWS · data"]["status"] == "failed"
+    assert "aws sso login" in cov["AWS · data"]["detail"]
+
+
+def test_split_names():
+    assert cli._split_names(["a, b", "c a", ""]) == ["a", "b", "c"]
+
+
+def test_warns_when_scanning_shorcheck_itself(tmp_path, capsys):
+    repo = _repo(tmp_path, {"pyproject.toml": '[project]\nname = "shorcheck"\n'})
+    out = tmp_path / "r.json"
+    assert cli.main([str(repo), "--code-only", "--out", str(out)]) == 0
+    assert "shorcheck's own repository" in capsys.readouterr().err

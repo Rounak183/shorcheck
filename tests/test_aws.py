@@ -864,3 +864,53 @@ def test_service_endpoints_are_probed_once_per_region(monkeypatch):
     ]
     st = next(a for a in res.assets if a.type == AssetType.CLOUD_PROJECT).properties["collectors"]
     assert st["service-endpoints"]["resources"] == 3
+
+
+def _accounts(monkeypatch, mapping):
+    import shorcheck.aws as aws_mod
+
+    def factory(profile=None, session=None):
+        client = FakeClient()
+        acct = mapping[profile]
+        client.profile = profile
+        client.whoami = lambda: {"account": acct, "arn": f"arn:aws:iam::{acct}:user/scanner"}
+        return client
+
+    monkeypatch.setattr(aws_mod, "AwsClient", factory)
+
+
+def test_several_accounts_in_one_result(monkeypatch):
+    from shorcheck.aws import scan_aws_accounts
+
+    _accounts(monkeypatch, {"deploy": "111111111111", "data": "222222222222"})
+    res = scan_aws_accounts(["deploy", "data"], regions=[EU], probe_endpoints=False)
+    assert res.targets == ["aws://111111111111", "aws://222222222222"]
+    projects = [a for a in res.assets if a.type == AssetType.CLOUD_PROJECT]
+    assert [a.properties["account"] for a in projects] == ["111111111111", "222222222222"]
+    assert len({a.id for a in res.assets}) == len(res.assets)  # no clashes between accounts
+    assert all(f.properties["aws_profile"] in ("deploy", "data") for f in res.findings)
+    per = {a["profile"]: a["findings"] for a in res.environment["accounts"]}
+    assert per["deploy"] == per["data"] > 0
+    assert sum(per.values()) == len(res.findings)
+    assert "## Coverage" in render_markdown(res)
+
+
+def test_same_account_twice_is_read_once(monkeypatch):
+    from shorcheck.aws import scan_aws_accounts
+
+    _accounts(monkeypatch, {"deploy": "111111111111", "deploy-admin": "111111111111"})
+    res = scan_aws_accounts(["deploy", "deploy-admin"], regions=[EU], probe_endpoints=False)
+    assert res.targets == ["aws://111111111111"]
+    assert any("same account" in n for n in res.environment["notes"])
+
+
+def test_unknown_profile_says_how_to_find_the_names(monkeypatch, tmp_path):
+    pytest.importorskip("boto3")
+    from shorcheck.aws.client import AwsClient, CredentialsError
+
+    empty = tmp_path / "config"
+    empty.write_text("")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(empty))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(empty))
+    with pytest.raises(CredentialsError, match="aws configure list-profiles"):
+        AwsClient(profile="no-such-profile")

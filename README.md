@@ -74,7 +74,10 @@ check it can, in this order, and puts everything in **one report**:
 4. **AWS / Google Cloud**: when the repository deploys there (Terraform providers,
    CDK/SAM/Serverless, `app.yaml`, `.firebaserc`, CI auth actions, cloud SDKs among
    the dependencies), shorcheck asks for the AWS profile or GCP project to read.
-   Press Enter to skip. Cloud scans are read-only.
+   Press Enter to skip. Cloud scans are read-only. A project spread over several
+   AWS accounts (say, one it is deployed to and one for development data) can be
+   read in one go: answer with several profiles, separated by commas. A profile
+   name that is not configured on the machine is asked again straight away.
 
 The report is saved as `shorcheck-NAME.html` **in the current folder** and opened
 in your browser. Its first card, **What was checked**, lists every check as done,
@@ -91,6 +94,7 @@ asked about and says so in the report. Give the answers as options instead:
 
 ```bash
 shorcheck . -y --aws-profile sandbox --aws-region eu-west-1 --gcp-project my-proj
+shorcheck . --aws-profile deploy --aws-profile data   # two AWS accounts, one report
 shorcheck . --host api.example.com     # an endpoint the repo does not name
 shorcheck . --code-only                # code and dependencies only: no network, no questions
 ```
@@ -112,7 +116,7 @@ shorcheck . --baseline scan.json --fail-on high   # CI: only new findings fail
 | `--no-open` | write the HTML but do not open it (automatic when `CI` is set) |
 | `-y`, `--yes` | check the hostnames found in the repository without asking |
 | `--host HOST[:PORT]` | also check this live TLS endpoint (repeatable) |
-| `--aws-profile NAME`, `--aws-region R` | read this AWS account (regions: repeatable; default: those in the repo, else every enabled region) |
+| `--aws-profile NAME`, `--aws-region R` | read this AWS account; both repeatable (one profile per account; regions default to those in the repo, else every enabled region). Each account gets its own row in "What was checked", and its findings are labelled `AWS · PROFILE` |
 | `--gcp-project ID` | read this Google Cloud project (repeatable) |
 | `--code-only` | only code and dependencies |
 | `--owner TEAM` | record the owning team on every item |
@@ -279,6 +283,7 @@ aws sso login --profile my-profile             # or any normal AWS credentials
 shorcheck aws --profile my-profile --out aws.md
 shorcheck aws --profile prod --region eu-west-1 --region us-east-1 --owner platform
 shorcheck aws --profile my-profile --only kms --format cbom --out kms.cdx.json
+shorcheck aws --profile deploy --profile data --region eu-west-1   # several accounts
 ```
 
 One account per run (the account of the credentials); by default every region

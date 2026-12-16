@@ -138,8 +138,17 @@ shorcheck ~/Desktop/path/to/your/repo
 
 If the repo has deployment config, shorcheck lists the hostnames it found and asks
 before checking them; if it deploys to AWS or Google Cloud, it asks for the profile
-or project (Enter skips). Check a few findings by hand: are they real? Anything
-obviously missed?
+or project (Enter skips). Run it **from the project's own folder**: run from the
+shorcheck repo, it scans shorcheck itself (it says so). Check a few findings by
+hand: are they real? Anything obviously missed?
+
+**Several AWS accounts.** A project often lives in more than one account: one it is
+deployed to, one for development data, a separate one for production. Answer the
+profile question with all of them, separated by commas (`deploy, data`), or pass
+`--aws-profile` once per account. You get one report: one "What was checked" row
+per account, and every AWS finding is labelled with its profile. A profile name
+must be one that `aws configure list-profiles` shows; to add an account, run
+`aws configure sso` once and give the profile a short name.
 
 **Languages.** Python is parsed properly; JavaScript/TypeScript, Go, Java, Kotlin and
 Scala (plus Spring/Tomcat TLS settings) are matched line by line. Dependencies are

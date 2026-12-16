@@ -217,7 +217,11 @@ def build_parser() -> argparse.ArgumentParser:
         "Read-only: only Describe/List/Get API calls. Credentials: the normal AWS chain "
         "(pip install shorcheck[aws]).",
     )
-    a.add_argument("--profile", help="AWS profile to use (default: the normal AWS chain)")
+    a.add_argument(
+        "--profile",
+        action="append",
+        help="AWS profile to use (repeatable, one per account; default: the normal AWS chain)",
+    )
     a.add_argument(
         "--region",
         action="append",
@@ -383,15 +387,27 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from .aws import scan_aws
 
-            result = scan_aws(
-                profile=args.profile,
-                regions=args.region,
-                owner=args.owner,
-                only=args.only,
-                probe_endpoints=not args.no_endpoint_check,
-            )
-            acct = next((a for a in result.assets if a.type.value == "cloud-project"), None)
-            name = "aws-" + str(acct.properties.get("account") if acct else "account")
+            if args.profile and len(args.profile) > 1:
+                from .aws import scan_aws_accounts
+
+                result = scan_aws_accounts(
+                    args.profile,
+                    regions=args.region,
+                    owner=args.owner,
+                    only=args.only,
+                    probe_endpoints=not args.no_endpoint_check,
+                )
+                name = "aws-" + "-".join(args.profile)
+            else:
+                result = scan_aws(
+                    profile=args.profile[0] if args.profile else None,
+                    regions=args.region,
+                    owner=args.owner,
+                    only=args.only,
+                    probe_endpoints=not args.no_endpoint_check,
+                )
+                acct = next((a for a in result.assets if a.type.value == "cloud-project"), None)
+                name = "aws-" + str(acct.properties.get("account") if acct else "account")
         if args.baseline and not _apply_baseline(result, args.baseline):
             return 2
         summary = f"{len(result.assets)} assets, {len(result.findings)} findings"
@@ -520,7 +536,12 @@ def _simple_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="check the hostnames found in the repo without asking",
     )
-    live.add_argument("--aws-profile", metavar="NAME", help="AWS profile to scan")
+    live.add_argument(
+        "--aws-profile",
+        action="append",
+        metavar="NAME",
+        help="AWS profile to scan (repeatable: one per account, e.g. deployment and data)",
+    )
     live.add_argument(
         "--aws-region", action="append", metavar="REGION", help="AWS region (repeatable)"
     )
@@ -603,8 +624,61 @@ def _discovered(result) -> dict:
     return out
 
 
+def _split_names(values: list[str]) -> list[str]:
+    """``["a, b", "c"]`` -> ``["a", "b", "c"]`` (commas or spaces, order kept, no repeats)."""
+    out: list[str] = []
+    for v in values:
+        for x in v.replace(",", " ").split():
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def _ask_profiles() -> list[str]:
+    """Ask for one or more AWS profiles; names not configured here are asked again."""
+    from .aws import known_profiles
+
+    known = known_profiles()
+    for _ in range(3):
+        answer = _ask(
+            "AWS profile(s) to scan, read-only; several accounts separated by commas "
+            "(Enter to skip): "
+        )
+        names = _split_names([answer])
+        if not names:
+            return []
+        unknown = [n for n in names if known is not None and n not in known]
+        if not unknown:
+            return names
+        _say(
+            f"no AWS profile called {', '.join(unknown)} on this machine: "
+            "'aws configure list-profiles' shows the names, 'aws configure sso' creates one"
+        )
+    return []
+
+
+def _is_shorcheck_repo(source: str) -> bool:
+    """True for a local checkout of shorcheck itself (a common slip: scanning the tool)."""
+    import re as _re
+    from pathlib import Path
+
+    try:
+        text = (Path(source) / "pyproject.toml").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return bool(_re.search(r'^name\s*=\s*"shorcheck"', text, _re.M))
+
+
 def _run_project(args, sources: list[str], tls, ssh) -> int:
     from .project import merge
+
+    for src in sources:
+        if _is_shorcheck_repo(src):
+            _say(
+                f"note: {src} is shorcheck's own repository; its findings are its test "
+                "fixtures and detection patterns. To scan your project, run shorcheck "
+                "from that project's folder."
+            )
 
     ask = _interactive() and not args.code_only
     started = None
@@ -694,51 +768,69 @@ def _run_project(args, sources: list[str], tls, ssh) -> int:
             why = "--code-only"
         coverage.append({"check": "Live endpoints", "status": "skipped", "detail": why})
 
-    # 3. AWS
-    profile = args.aws_profile
+    # 3. AWS: one or more accounts (a project often has a deployment and a data account)
+    profiles = _split_names(args.aws_profile or [])
     regions = args.aws_region or found["aws_regions"] or None
     why = ""
     if args.code_only:
         why = "--code-only"
-    elif not profile and found["aws"] and ask:
+    elif not profiles and found["aws"] and ask:
         _say(f"this project uses AWS ({', '.join(found['aws'][:3])})")
-        profile = _ask("AWS profile to scan, read-only (Enter to skip): ")
-        if profile:
+        profiles = _ask_profiles()
+        if profiles:
             hint = ",".join(regions) if regions else "every enabled region"
             answer = _ask(f"Regions [{hint}]: ")
             if answer:
-                regions = [r.strip() for r in answer.replace(" ", ",").split(",") if r.strip()]
+                regions = _split_names([answer])
         else:
             why = "no profile given"
-    elif not profile:
+    elif not profiles:
         why = (
             "not asked (no terminal): pass --aws-profile"
             if found["aws"]
             else "no sign of AWS in the repo: add --aws-profile NAME"
         )
-    if profile and not args.code_only:
-        from .aws import scan_aws
+    if profiles and not args.code_only:
+        from .aws import scan_aws_accounts
 
-        r = scan_aws(profile=profile, regions=regions, owner=args.owner)
+        r = scan_aws_accounts(profiles, regions=regions, owner=args.owner)
         parts.append(r)
-        failed = r.environment.get("errors")
-        coverage.append(
+        where = ", ".join(regions) if regions else "every enabled region"
+        accounts = r.environment.get("accounts") or [
             {
-                "check": "AWS",
-                "status": "failed" if failed else "done",
-                "detail": f"profile {profile}, "
-                + (", ".join(regions) if regions else "every enabled region")
-                + (
-                    f": {next(iter(failed.values()))}"[:300]
-                    if failed
-                    else f", {_n(len(r.findings), 'finding')}"
+                "profile": profiles[0],
+                "account": r.targets[0].removeprefix("aws://") if r.targets else "unknown",
+                "findings": len(r.findings),
+                **(
+                    {"error": next(iter(r.environment["errors"].values()))}
+                    if r.environment.get("errors")
+                    else {}
                 ),
             }
-        )
-        _say(
-            f"aws: {_n(len(r.findings), 'finding')}"
-            + (" (scan failed, see report)" if failed else "")
-        )
+        ]
+        for acc in accounts:
+            label = "AWS" if len(profiles) == 1 else f"AWS · {acc['profile']}"
+            acct = f" (account {acc['account']})" if acc["account"] != "unknown" else ""
+            coverage.append(
+                {
+                    "check": label,
+                    "status": "failed" if acc.get("error") else "done",
+                    "detail": f"profile {acc['profile']}{acct}, {where}"
+                    + (
+                        f": {acc['error']}"[:300]
+                        if acc.get("error")
+                        else f", {_n(acc['findings'], 'finding')}"
+                    ),
+                }
+            )
+            _say(
+                f"aws ({acc['profile']}): "
+                + (
+                    f"failed: {acc['error']}"[:200]
+                    if acc.get("error")
+                    else _n(acc["findings"], "finding")
+                )
+            )
     else:
         coverage.append({"check": "AWS", "status": "skipped", "detail": why})
 

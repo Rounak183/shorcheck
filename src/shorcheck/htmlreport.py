@@ -94,7 +94,12 @@ def _finding_view(i: int, f: Finding, assets: dict[str, Asset]) -> dict:
     p = f.properties
     a = assets.get(f.asset_id)
     return {
-        "source": KIND_LABEL.get(source_of(f), source_of(f)) if "scan" in p else "",
+        "source": (
+            KIND_LABEL.get(source_of(f), source_of(f))
+            + (f" · {p['aws_profile']}" if p.get("aws_profile") else "")
+            if "scan" in p
+            else ""
+        ),
         "n": i,
         "rule": f.rule_id,
         "title": _clip(f.title),

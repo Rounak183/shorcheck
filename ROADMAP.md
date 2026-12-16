@@ -36,7 +36,9 @@ with a "What was checked" summary): **done in 0.11.0**.
 
 Data in AWS (S3 bucket TLS policies, DynamoDB tables, a live TLS test of the S3 and
 DynamoDB endpoints in use; Terraform checks for S3, RDS parameter groups, KMS key
-specs and ACM key algorithms): **done in 0.12.0**. Next: ElastiCache, OpenSearch,
+specs and ACM key algorithms): **done in 0.12.0**. Several AWS accounts in one
+project scan (deployment, data, production), with a check of profile names as they
+are typed: **done in 0.14.0**. Next: ElastiCache, OpenSearch,
 MSK and DocumentDB in-transit TLS; the client side (OpenSSL / Go versions in
 Dockerfiles and base images).
 

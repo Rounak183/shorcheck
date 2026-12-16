@@ -70,6 +70,18 @@ def classify(code: str, message: str = "") -> str:
     return "error"
 
 
+def known_profiles() -> list[str] | None:
+    """The AWS profile names configured on this machine; None if boto3 is missing."""
+    try:
+        import boto3
+    except ImportError:  # pragma: no cover - depends on the install
+        return None
+    try:
+        return list(boto3.Session().available_profiles)
+    except Exception:
+        return None
+
+
 class AwsClient:
     """Read-only access to one AWS account (one boto3 session)."""
 
@@ -84,7 +96,14 @@ class AwsClient:
         try:
             self._session = session or boto3.Session(profile_name=profile)
         except Exception as exc:  # botocore.exceptions.ProfileNotFound and friends
-            raise CredentialsError(str(exc)) from exc
+            msg = str(exc)
+            if type(exc).__name__ == "ProfileNotFound":
+                msg = (
+                    f"there is no AWS profile called '{profile}' on this machine. "
+                    "'aws configure list-profiles' shows the names you can use; "
+                    "'aws configure sso' creates a new one"
+                )
+            raise CredentialsError(msg) from exc
         self._config = Config(
             user_agent_extra=f"shorcheck/{__version__}",
             retries={"max_attempts": 8, "mode": "adaptive"},
