@@ -272,6 +272,10 @@ def scan_aws_accounts(
         seen[acct] = profile
         for a in r.assets:
             a.properties["aws_profile"] = profile
+            # The same resource names recur across accounts (alias/aws/rds, an admin
+            # key pair): say which account each one is in.
+            if a.type != AssetType.CLOUD_PROJECT:
+                a.name = f"{a.name} · {profile}"
         for f in r.findings:
             f.properties["aws_profile"] = profile
         assets += r.assets

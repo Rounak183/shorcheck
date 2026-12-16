@@ -88,18 +88,25 @@ def _algorithm(f: Finding) -> str:
     return ""
 
 
-def _finding_view(i: int, f: Finding, assets: dict[str, Asset]) -> dict:
+def _source_label(f: Finding) -> str:
+    """Code, Dependencies, AWS · PROFILE, AWS service endpoints, ..."""
     from .project import KIND_LABEL, source_of
+
+    p = f.properties
+    if p.get("aws_service_endpoint"):
+        return "AWS service endpoints"
+    if p.get("gcp_service_endpoint"):
+        return "Google service endpoints"
+    label = KIND_LABEL.get(source_of(f), source_of(f))
+    return label + (f" · {p['aws_profile']}" if p.get("aws_profile") else "")
+
+
+def _finding_view(i: int, f: Finding, assets: dict[str, Asset]) -> dict:
 
     p = f.properties
     a = assets.get(f.asset_id)
     return {
-        "source": (
-            KIND_LABEL.get(source_of(f), source_of(f))
-            + (f" · {p['aws_profile']}" if p.get("aws_profile") else "")
-            if "scan" in p
-            else ""
-        ),
+        "source": _source_label(f) if "scan" in p else "",
         "n": i,
         "rule": f.rule_id,
         "title": _clip(f.title),

@@ -893,6 +893,9 @@ def test_several_accounts_in_one_result(monkeypatch):
     assert per["deploy"] == per["data"] > 0
     assert sum(per.values()) == len(res.findings)
     assert "## Coverage" in render_markdown(res)
+    keys = [a.name for a in res.assets if a.type == AssetType.KEY]
+    assert any(n.endswith(" · deploy") for n in keys) and any(n.endswith(" · data") for n in keys)
+    assert len(set(keys)) == len(keys)  # the same key in both accounts reads differently
 
 
 def test_same_account_twice_is_read_once(monkeypatch):
@@ -914,3 +917,27 @@ def test_unknown_profile_says_how_to_find_the_names(monkeypatch, tmp_path):
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(empty))
     with pytest.raises(CredentialsError, match="aws configure list-profiles"):
         AwsClient(profile="no-such-profile")
+
+
+def test_endpoint_findings_have_their_own_source_label():
+    from shorcheck.htmlreport import _source_label
+    from shorcheck.model import Evidence, Finding, Owner, OwnerKind, Severity
+
+    def f(**props):
+        return Finding(
+            rule_id="HYG-TLS-003",
+            title="t",
+            severity=Severity.LOW,
+            quantum_risk=QuantumRisk.HIGH,
+            asset_id="a",
+            owner=Owner(OwnerKind.PROVIDER, "AWS"),
+            description="d",
+            recommendation="r",
+            evidence=[Evidence(method="m", target="t", timestamp="t", result={})],
+            properties={"scan": "aws", **props},
+        )
+
+    assert _source_label(f(aws_service_endpoint=True)) == "AWS service endpoints"
+    assert _source_label(f(aws_profile="data")) == "AWS · data"
+    assert _source_label(f()) == "AWS"
+    assert _source_label(f(gcp_service_endpoint=True)) == "Google service endpoints"
