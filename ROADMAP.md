@@ -49,6 +49,8 @@ setting and the owner that controls it (provider vs. team).
 - Diff mode: compare two scan results and report what changed. **Done in
   0.6.0** (`--baseline FILE` for `scan`, `code` and `gcp`; `baseline` and
   `baseline-ref` in the GitHub Action).
+- Visual report for people. **Done in 0.8.0** (`--format html` for every
+  command: one self-contained page with charts, filters and evidence).
 
 ## M3: standard outputs and code
 
