@@ -27,6 +27,12 @@ CERTMGR = "https://certificatemanager.googleapis.com/v1"
 SQLADMIN = "https://sqladmin.googleapis.com/v1"
 KMS = "https://cloudkms.googleapis.com/v1"
 IAM = "https://iam.googleapis.com/v1"
+STORAGE = "https://storage.googleapis.com/storage/v1"
+FIRESTORE = "https://firestore.googleapis.com/v1"
+SPANNER = "https://spanner.googleapis.com/v1"
+BIGTABLE = "https://bigtableadmin.googleapis.com/v2"
+REDIS = "https://redis.googleapis.com/v1"
+ALLOYDB = "https://alloydb.googleapis.com/v1"
 
 # The read-only permissions the collectors need (also in the custom-role file).
 PERMISSIONS = [
@@ -48,7 +54,20 @@ PERMISSIONS = [
     "cloudkms.cryptoKeyVersions.list",
     "iam.serviceAccounts.list",
     "iam.serviceAccountKeys.list",
+    "storage.buckets.list",
+    "datastore.databases.list",
+    "spanner.instances.list",
+    "spanner.databases.list",
+    "bigtable.instances.list",
+    "bigtable.clusters.list",
+    "redis.instances.list",
+    "redis.clusters.list",
+    "alloydb.clusters.list",
+    "alloydb.instances.list",
 ]
+
+# At most this many resources are read per collector (the rest are counted in a note).
+CAP = 500
 
 # What Google documents for the COMPATIBLE profile, which is also what a load
 # balancer uses when no SSL policy is attached: TLS 1.0 and up, including RSA key
@@ -88,6 +107,7 @@ class Context:
     status: dict[str, dict[str, Any]] = field(default_factory=dict)
     # resource URL / name -> asset id, to link frontends to policies and certificates
     index: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def pid(self, kind: str, name: str) -> str:
         return f"gcp:{self.project}:{kind}:{name}"
@@ -487,6 +507,7 @@ def collect_cloud_sql(ctx: Context) -> int:
                 "requireSsl": ipc.get("requireSsl"),
                 "ipv4Enabled": ipc.get("ipv4Enabled"),
                 "privateNetwork": bool(ipc.get("privateNetwork")),
+                "kmsKeyName": (inst.get("diskEncryptionConfiguration") or {}).get("kmsKeyName"),
                 "serverCaMode": ipc.get("serverCaMode"),
             },
             f"gcloud sql instances describe {inst['name']} --project {p} "
@@ -500,9 +521,13 @@ def collect_cloud_sql(ctx: Context) -> int:
             evidence=[ev],
             properties={
                 "project": p,
+                "service": "cloud-sql",
                 "ssl_mode": ssl_mode,
                 "public_ip": bool(ipc.get("ipv4Enabled")),
                 "region": inst.get("region"),
+                "encryption": _at_rest(
+                    (inst.get("diskEncryptionConfiguration") or {}).get("kmsKeyName")
+                ),
             },
         )
         db.crypto_uses.append(
@@ -758,12 +783,411 @@ def collect_service_account_keys(ctx: Context) -> int:
     return n
 
 
+# --------------------------------------------------------------------------- data at rest
+
+
+def _at_rest(kms_key: str | None) -> str:
+    """Google encrypts all stored data with AES-256; the key is Google's or yours (CMEK)."""
+    if kms_key:
+        return f"AES-256, customer-managed key {_kms_short(kms_key)}"
+    return "AES-256, Google-managed key"
+
+
+def _kms_short(name: str) -> str:
+    """``projects/p/locations/l/keyRings/r/cryptoKeys/k[/cryptoKeyVersions/n]`` -> ``r/k``."""
+    m = re.search(r"keyRings/([^/]+)/cryptoKeys/([^/]+)", name or "")
+    return f"{m.group(1)}/{m.group(2)}" if m else (name or "")
+
+
+_PRODUCT = {
+    "cloud-storage": "Cloud Storage",
+    "firestore": "Firestore",
+    "datastore": "Datastore",
+    "spanner": "Spanner",
+    "bigtable": "Bigtable",
+}
+
+
+def _capped(ctx: Context, items: list[dict[str, Any]], what: str) -> list[dict[str, Any]]:
+    if len(items) > CAP:
+        ctx.notes.append(f"{what}: {len(items)} found, first {CAP} read.")
+    return items[:CAP]
+
+
+def _store(
+    ctx: Context,
+    *,
+    kind: str,
+    name: str,
+    label: str,
+    service: str,
+    location: str | None,
+    kms_key: str | None,
+    ev: Evidence,
+    **extra: Any,
+) -> Asset:
+    enc = _at_rest(kms_key)
+    return Asset(
+        id=ctx.pid(kind, name),
+        type=AssetType.STORAGE,
+        name=label,
+        owner=ctx.owner,
+        evidence=[ev],
+        properties={
+            "project": ctx.project,
+            "service": service,
+            "location": location,
+            "encryption": enc,
+            "cmek": bool(kms_key),
+            **extra,
+        },
+        crypto_uses=[
+            CryptoUse(
+                algorithm="AES-256",
+                purpose=Purpose.SYMMETRIC,
+                protocol=f"{_PRODUCT[service]} at rest: {enc.split(', ', 1)[1]}",
+                key_size=256,
+                quantum_risk=QuantumRisk.LOW,
+                evidence=[ev],
+            )
+        ],
+    )
+
+
+def collect_cloud_storage(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    buckets = _capped(
+        ctx, c.list_all(f"{STORAGE}/b", "items", {"project": p}), "Cloud Storage buckets"
+    )
+    for b in buckets:
+        kms = (b.get("encryption") or {}).get("defaultKmsKeyName")
+        iam = b.get("iamConfiguration") or {}
+        ev = ctx.evidence(
+            "gcp:storage.buckets.list",
+            f"gs://{b['name']}",
+            {
+                "status": "ok",
+                "location": b.get("location"),
+                "defaultKmsKeyName": kms,
+                "publicAccessPrevention": iam.get("publicAccessPrevention"),
+            },
+            f"gcloud storage buckets describe gs://{b['name']} "
+            "--format='json(location,default_kms_key,public_access_prevention)'",
+        )
+        ctx.assets.append(
+            _store(
+                ctx,
+                kind="gcs",
+                name=b["name"],
+                label=f"Cloud Storage bucket {b['name']} ({b.get('location', '?').lower()})",
+                service="cloud-storage",
+                location=(b.get("location") or "").lower() or None,
+                kms_key=kms,
+                ev=ev,
+                bucket=b["name"],
+            )
+        )
+    return len(buckets)
+
+
+def collect_firestore(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    dbs = _capped(
+        ctx, c.list_all(f"{FIRESTORE}/projects/{p}/databases", "databases"), "Firestore databases"
+    )
+    for db in dbs:
+        short = db["name"].rsplit("/", 1)[-1]
+        kms = (db.get("cmekConfig") or {}).get("kmsKeyName")
+        mode = "Datastore mode" if db.get("type") == "DATASTORE_MODE" else "Firestore"
+        ev = ctx.evidence(
+            "gcp:firestore.databases.list",
+            db["name"],
+            {
+                "status": "ok",
+                "type": db.get("type"),
+                "locationId": db.get("locationId"),
+                "kmsKeyName": kms,
+            },
+            f"gcloud firestore databases describe --database={short} --project {p}",
+        )
+        ctx.assets.append(
+            _store(
+                ctx,
+                kind="firestore",
+                name=short,
+                label=f"{mode} database {short} ({db.get('locationId', '?')})",
+                service="datastore" if db.get("type") == "DATASTORE_MODE" else "firestore",
+                location=db.get("locationId"),
+                kms_key=kms,
+                ev=ev,
+            )
+        )
+    return len(dbs)
+
+
+def collect_spanner(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    instances = _capped(
+        ctx, c.list_all(f"{SPANNER}/projects/{p}/instances", "instances"), "Spanner instances"
+    )
+    for inst in instances:
+        iname = inst["name"].rsplit("/", 1)[-1]
+        config = (inst.get("config") or "").rsplit("/", 1)[-1]
+        for db in c.list_all(f"{SPANNER}/{inst['name']}/databases", "databases")[:CAP]:
+            dname = db["name"].rsplit("/", 1)[-1]
+            kms = (db.get("encryptionConfig") or {}).get("kmsKeyName") or next(
+                iter((db.get("encryptionConfig") or {}).get("kmsKeyNames") or []), None
+            )
+            ev = ctx.evidence(
+                "gcp:spanner.databases.list",
+                db["name"],
+                {"status": "ok", "config": config, "kmsKeyName": kms},
+                f"gcloud spanner databases describe {dname} --instance {iname} --project {p}",
+            )
+            ctx.assets.append(
+                _store(
+                    ctx,
+                    kind="spanner",
+                    name=f"{iname}/{dname}",
+                    label=f"Spanner database {iname}/{dname} ({config})",
+                    service="spanner",
+                    location=config,
+                    kms_key=kms,
+                    ev=ev,
+                )
+            )
+            n += 1
+    return n
+
+
+def collect_bigtable(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    instances = _capped(
+        ctx, c.list_all(f"{BIGTABLE}/projects/{p}/instances", "instances"), "Bigtable instances"
+    )
+    for inst in instances:
+        iname = inst["name"].rsplit("/", 1)[-1]
+        for cl in c.list_all(f"{BIGTABLE}/{inst['name']}/clusters", "clusters")[:CAP]:
+            cname = cl["name"].rsplit("/", 1)[-1]
+            loc = (cl.get("location") or "").rsplit("/", 1)[-1]
+            kms = (cl.get("encryptionConfig") or {}).get("kmsKeyName")
+            ev = ctx.evidence(
+                "gcp:bigtableadmin.clusters.list",
+                cl["name"],
+                {"status": "ok", "location": loc, "kmsKeyName": kms},
+                f"gcloud bigtable clusters describe {cname} --instance {iname} --project {p}",
+            )
+            ctx.assets.append(
+                _store(
+                    ctx,
+                    kind="bigtable",
+                    name=f"{iname}/{cname}",
+                    label=f"Bigtable cluster {iname}/{cname} ({loc})",
+                    service="bigtable",
+                    location=loc,
+                    kms_key=kms,
+                    ev=ev,
+                )
+            )
+            n += 1
+    return n
+
+
+# --------------------------------------------------------------------------- Memorystore, AlloyDB
+
+
+def _location(name: str) -> str:
+    m = re.search(r"/locations/([^/]+)/", name or "")
+    return m.group(1) if m else ""
+
+
+def _tls_db(
+    ctx: Context,
+    *,
+    kind: str,
+    name: str,
+    label: str,
+    service: str,
+    ssl_mode: str,
+    encrypted: bool,
+    ev: Evidence,
+    public_ip: bool,
+    kms_key: str | None,
+    **extra: Any,
+) -> Asset:
+    db = Asset(
+        id=ctx.pid(kind, name),
+        type=AssetType.DATABASE,
+        name=label,
+        owner=ctx.owner,
+        evidence=[ev],
+        properties={
+            "project": ctx.project,
+            "service": service,
+            "ssl_mode": ssl_mode,
+            "encrypted_in_transit": encrypted,
+            "public_ip": public_ip,
+            "encryption": _at_rest(kms_key),
+            **extra,
+        },
+    )
+    if encrypted:
+        db.crypto_uses.append(
+            CryptoUse(
+                algorithm="TLS",
+                purpose=Purpose.PROTOCOL,
+                protocol="TLS",
+                parameters={"ssl_mode": ssl_mode},
+                quantum_risk=QuantumRisk.HIGH,  # classical TLS key exchange to the database
+                evidence=[ev],
+            )
+        )
+    return db
+
+
+_REDIS_ON = ("SERVER_AUTHENTICATION", "TRANSIT_ENCRYPTION_MODE_SERVER_AUTHENTICATION")
+
+
+def collect_memorystore(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    instances = c.list_all(f"{REDIS}/projects/{p}/locations/-/instances", "instances")
+    for inst in _capped(ctx, instances, "Memorystore for Redis instances"):
+        short = inst["name"].rsplit("/", 1)[-1]
+        region = _location(inst["name"]) or inst.get("locationId", "")
+        mode = inst.get("transitEncryptionMode") or "DISABLED"
+        ev = ctx.evidence(
+            "gcp:redis.instances.list",
+            inst["name"],
+            {
+                "status": "ok",
+                "redisVersion": inst.get("redisVersion"),
+                "transitEncryptionMode": mode,
+                "authEnabled": bool(inst.get("authEnabled")),
+                "customerManagedKey": inst.get("customerManagedKey"),
+            },
+            f"gcloud redis instances describe {short} --region {region} --project {p} "
+            "--format='value(transitEncryptionMode)'",
+        )
+        ctx.assets.append(
+            _tls_db(
+                ctx,
+                kind="redis",
+                name=f"{region}/{short}",
+                label=f"Memorystore Redis {short} ({region})",
+                service="memorystore-redis",
+                ssl_mode=f"transit encryption {mode}",
+                encrypted=mode in _REDIS_ON,
+                ev=ev,
+                public_ip=False,  # private service access only
+                kms_key=inst.get("customerManagedKey"),
+                region=region,
+                auth_enabled=bool(inst.get("authEnabled")),
+            )
+        )
+        n += 1
+    clusters = c.list_all(f"{REDIS}/projects/{p}/locations/-/clusters", "clusters")
+    for cl in _capped(ctx, clusters, "Memorystore for Redis clusters"):
+        short = cl["name"].rsplit("/", 1)[-1]
+        region = _location(cl["name"])
+        mode = cl.get("transitEncryptionMode") or "TRANSIT_ENCRYPTION_MODE_DISABLED"
+        ev = ctx.evidence(
+            "gcp:redis.clusters.list",
+            cl["name"],
+            {
+                "status": "ok",
+                "transitEncryptionMode": mode,
+                "authorizationMode": cl.get("authorizationMode"),
+            },
+            f"gcloud redis clusters describe {short} --region {region} --project {p} "
+            "--format='value(transitEncryptionMode)'",
+        )
+        ctx.assets.append(
+            _tls_db(
+                ctx,
+                kind="redis-cluster",
+                name=f"{region}/{short}",
+                label=f"Memorystore Redis cluster {short} ({region})",
+                service="memorystore-redis",
+                ssl_mode="transit encryption " + mode.removeprefix("TRANSIT_ENCRYPTION_MODE_"),
+                encrypted=mode in _REDIS_ON,
+                ev=ev,
+                public_ip=False,
+                kms_key=cl.get("kmsKey"),
+                region=region,
+            )
+        )
+        n += 1
+    return n
+
+
+def collect_alloydb(ctx: Context) -> int:
+    c, p = ctx.client, ctx.project
+    n = 0
+    clusters = {
+        cl["name"]: cl
+        for cl in c.list_all(f"{ALLOYDB}/projects/{p}/locations/-/clusters", "clusters")
+    }
+    instances = c.list_all(f"{ALLOYDB}/projects/{p}/locations/-/clusters/-/instances", "instances")
+    for inst in _capped(ctx, instances, "AlloyDB instances"):
+        cluster_name = inst["name"].split("/instances/", 1)[0]
+        cluster = clusters.get(cluster_name, {})
+        cshort, ishort = cluster_name.rsplit("/", 1)[-1], inst["name"].rsplit("/", 1)[-1]
+        region = _location(inst["name"])
+        ssl = inst.get("sslConfig") or {}
+        mode = ssl.get("sslMode") or "ENCRYPTED_ONLY"  # AlloyDB's default
+        if mode in ("ALLOW_UNENCRYPTED_AND_ENCRYPTED", "SSL_MODE_ALLOW"):
+            mode = "ALLOW_UNENCRYPTED_AND_ENCRYPTED"
+        public = bool((inst.get("networkConfig") or {}).get("enablePublicIp"))
+        kms = (cluster.get("encryptionConfig") or {}).get("kmsKeyName")
+        ev = ctx.evidence(
+            "gcp:alloydb.instances.list",
+            inst["name"],
+            {
+                "status": "ok",
+                "instanceType": inst.get("instanceType"),
+                "sslMode": ssl.get("sslMode"),
+                "caSource": ssl.get("caSource"),
+                "enablePublicIp": public,
+                "databaseVersion": cluster.get("databaseVersion"),
+                "kmsKeyName": kms,
+            },
+            f"gcloud alloydb instances describe {ishort} --cluster {cshort} --region {region} "
+            f"--project {p} --format='json(sslConfig,networkConfig)'",
+        )
+        ctx.assets.append(
+            _tls_db(
+                ctx,
+                kind="alloydb",
+                name=f"{cshort}/{ishort}",
+                label=f"AlloyDB {cshort}/{ishort} ({cluster.get('databaseVersion', 'PostgreSQL')})",
+                service="alloydb",
+                ssl_mode=mode,
+                encrypted=True,  # TLS is always available; the mode decides if it is required
+                ev=ev,
+                public_ip=public,
+                kms_key=kms,
+                region=region,
+            )
+        )
+        n += 1
+    return n
+
+
 COLLECTORS: dict[str, tuple[Callable[[Context], int], str]] = {
     "load-balancers": (collect_load_balancers, "compute.googleapis.com"),
     "certificate-manager": (collect_certificate_manager, "certificatemanager.googleapis.com"),
     "cloud-sql": (collect_cloud_sql, "sqladmin.googleapis.com"),
     "cloud-kms": (collect_kms, "cloudkms.googleapis.com"),
     "service-account-keys": (collect_service_account_keys, "iam.googleapis.com"),
+    "cloud-storage": (collect_cloud_storage, "storage.googleapis.com"),
+    "firestore": (collect_firestore, "firestore.googleapis.com"),
+    "spanner": (collect_spanner, "spanner.googleapis.com"),
+    "bigtable": (collect_bigtable, "bigtableadmin.googleapis.com"),
+    "memorystore": (collect_memorystore, "redis.googleapis.com"),
+    "alloydb": (collect_alloydb, "alloydb.googleapis.com"),
 }
 
 

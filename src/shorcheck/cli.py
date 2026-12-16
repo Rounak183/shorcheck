@@ -159,6 +159,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     g.add_argument("--owner", help="team that owns these projects (recorded on every item)")
     g.add_argument(
+        "--no-endpoint-check",
+        action="store_true",
+        help="do not test the TLS of the Google endpoints in use (Cloud Storage, Firestore, "
+        "Spanner, Bigtable)",
+    )
+    g.add_argument(
         "--only",
         action="append",
         metavar="COLLECTOR",
@@ -168,6 +174,12 @@ def build_parser() -> argparse.ArgumentParser:
             "cloud-sql",
             "cloud-kms",
             "service-account-keys",
+            "cloud-storage",
+            "firestore",
+            "spanner",
+            "bigtable",
+            "memorystore",
+            "alloydb",
         ],
         help="run only this collector (repeatable)",
     )
@@ -361,7 +373,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "gcp":
             from .gcp import scan_gcp
 
-            result = scan_gcp(args.project, owner=args.owner, only=args.only)
+            result = scan_gcp(
+                args.project,
+                owner=args.owner,
+                only=args.only,
+                probe_endpoints=not args.no_endpoint_check,
+            )
             name = _many(args.project)
         else:
             from .aws import scan_aws

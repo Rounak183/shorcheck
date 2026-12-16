@@ -30,3 +30,13 @@ includedPermissions:
   - cloudkms.cryptoKeyVersions.list
   - iam.serviceAccounts.list
   - iam.serviceAccountKeys.list
+  - storage.buckets.list
+  - datastore.databases.list
+  - spanner.instances.list
+  - spanner.databases.list
+  - bigtable.instances.list
+  - bigtable.clusters.list
+  - redis.instances.list
+  - redis.clusters.list
+  - alloydb.clusters.list
+  - alloydb.instances.list

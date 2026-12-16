@@ -232,8 +232,8 @@ def render_cloud_markdown(result: ScanResult) -> str:
         if aws:
             add("| Instance | TLS required | Public | Server CA |")
         else:
-            add("| Instance | SSL mode | Public IP | Server CA |")
-        add("|---|---|---|---|")
+            add("| Instance | SSL mode | Public IP | Server CA | At rest |")
+        add("|---|---|---|---|" + ("" if aws else "---|"))
         for d in dbs:
             if aws:
                 req = d.properties.get("tls_enforced")
@@ -256,11 +256,20 @@ def render_cloud_markdown(result: ScanResult) -> str:
                 if ca
                 else ""
             )
-            _row(add, [d.name, d.properties.get("ssl_mode"), d.properties.get("public_ip"), ca_txt])
+            _row(
+                add,
+                [
+                    d.name,
+                    d.properties.get("ssl_mode"),
+                    d.properties.get("public_ip"),
+                    ca_txt,
+                    d.properties.get("encryption", ""),
+                ],
+            )
         add("")
 
     stores = [a for a in result.assets if a.type == AssetType.STORAGE]
-    if stores:
+    if stores and aws:
         add("## Storage (S3, DynamoDB)")
         add("")
         add("| Resource | TLS required | Minimum TLS required | At rest |")
@@ -274,10 +283,18 @@ def render_cloud_markdown(result: ScanResult) -> str:
                 req, min_tls = "AWS endpoint (see below)", "-"
             _row(add, [st.name, req, min_tls, p.get("encryption", "")])
         add("")
+    elif stores:
+        add("## Storage (Cloud Storage, Firestore, Spanner, Bigtable)")
+        add("")
+        add("| Resource | In transit | At rest |")
+        add("|---|---|---|")
+        for st in stores:
+            _row(add, [st.name, "Google endpoint (see below)", st.properties.get("encryption")])
+        add("")
 
     endpoints = [a for a in result.assets if a.type == AssetType.ENDPOINT]
     if endpoints:
-        add("## AWS service endpoints (TLS tested live)")
+        add(f"## {cloud} service endpoints (TLS tested live)")
         add("")
         add("| Endpoint | Post-quantum key exchange | Negotiated |")
         add("|---|---|---|")
@@ -293,7 +310,7 @@ def render_cloud_markdown(result: ScanResult) -> str:
 
     add("## Limitations")
     add("")
-    for item in result.environment.get("limitations", []):
+    for item in result.environment.get("limitations", []) + result.environment.get("notes", []):
         add(f"- {item}")
     add("")
     return "\n".join(with_section(lines, result))

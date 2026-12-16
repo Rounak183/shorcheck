@@ -585,6 +585,8 @@ def detect_terraform(text: str) -> list[Hit]:
                         "post-quantum hybrid TLS policy",
                     )
                 )
+        elif block_type.startswith("google_"):
+            hits += _tf_gcp_data(block_type, start, body, lines)
         else:
             hits += _tf_aws_data(block_type, start, body, lines)
     return hits
@@ -674,6 +676,104 @@ def _tf_aws_data(block_type: str, start: int, body, lines) -> list[Hit]:
                 "AES-256 (DynamoDB at rest)",
                 start,
                 "encrypted at rest by default",
+                purpose=Purpose.SYMMETRIC,
+                quantum_risk=QuantumRisk.LOW,
+            )
+        )
+    return hits
+
+
+_GCP_AT_REST = {
+    "google_storage_bucket": "Cloud Storage",
+    "google_firestore_database": "Firestore",
+    "google_spanner_database": "Spanner",
+    "google_bigtable_instance": "Bigtable",
+}
+
+
+def _tf_bool(body, name: str) -> tuple[int, bool] | None:
+    for no, line in body:
+        m = re.match(rf"\s*{name}\s*=\s*(true|false)\b", line)
+        if m:
+            return no, m.group(1) == "true"
+    return None
+
+
+def _tf_gcp_data(block_type: str, start: int, body, lines) -> list[Hit]:
+    """Cloud SQL, AlloyDB, Memorystore, Cloud KMS and storage settings in Terraform."""
+    from ..gcp.collectors import kms_algorithm
+
+    hits = []
+
+    def hit(rule, alg, no, note="", **kw):
+        return Hit(rule, alg, f"tf:{block_type}", no, redact(lines[no - 1]), note, **kw)
+
+    if block_type == "google_sql_database_instance":
+        mode = _tf_attr(body, "ssl_mode")
+        req = _tf_bool(body, "require_ssl")
+        if mode and mode[1] == "ALLOW_UNENCRYPTED_AND_ENCRYPTED":
+            hits.append(
+                hit(
+                    DB,
+                    f"ssl_mode = {mode[1]}",
+                    mode[0],
+                    "Cloud SQL accepts connections without TLS",
+                )
+            )
+        elif not mode and req and not req[1]:
+            hits.append(
+                hit(DB, "require_ssl = false", req[0], "Cloud SQL accepts connections without TLS")
+            )
+        elif not mode and not (req and req[1]):
+            hits.append(
+                hit(
+                    DB,
+                    "ssl_mode not set",
+                    start,
+                    "Cloud SQL's default (ALLOW_UNENCRYPTED_AND_ENCRYPTED) accepts connections "
+                    'without TLS: set ssl_mode = "ENCRYPTED_ONLY" in ip_configuration',
+                )
+            )
+    elif block_type == "google_alloydb_instance":
+        mode = _tf_attr(body, "ssl_mode")
+        if mode and mode[1] in ("ALLOW_UNENCRYPTED_AND_ENCRYPTED", "SSL_MODE_ALLOW"):
+            hits.append(
+                hit(DB, f"ssl_mode = {mode[1]}", mode[0], "AlloyDB accepts connections without TLS")
+            )
+    elif block_type in ("google_redis_instance", "google_redis_cluster"):
+        mode = _tf_attr(body, "transit_encryption_mode")
+        if mode is None or mode[1] in ("DISABLED", "TRANSIT_ENCRYPTION_MODE_DISABLED"):
+            hits.append(
+                hit(
+                    DB,
+                    f"transit_encryption_mode = {mode[1]}"
+                    if mode
+                    else "transit_encryption_mode not set",
+                    mode[0] if mode else start,
+                    "Memorystore Redis without in-transit encryption (off by default); it "
+                    "can only be set when the instance is created",
+                )
+            )
+    elif block_type == "google_kms_crypto_key":
+        alg = _tf_attr(body, "algorithm")
+        if alg:
+            label, purpose, size, risk = kms_algorithm(alg[1])
+            if risk == QuantumRisk.NONE and purpose != Purpose.SYMMETRIC:
+                hits.append(hit(PQ, alg[1], alg[0], "post-quantum Cloud KMS key", purpose=purpose))
+            elif risk == QuantumRisk.HIGH:
+                hits.append(hit(KEX, f"{alg[1]} (Cloud KMS)", alg[0], "KMS key"))
+            elif risk == QuantumRisk.MEDIUM:
+                hits.append(hit(SIG, f"{alg[1]} (Cloud KMS)", alg[0], "KMS key"))
+    elif block_type in _GCP_AT_REST:
+        cmek = _tf_attr(body, "default_kms_key_name") or _tf_attr(body, "kms_key_name")
+        hits.append(
+            hit(
+                None,
+                f"AES-256 ({_GCP_AT_REST[block_type]} at rest)",
+                start,
+                "customer-managed KMS key"
+                if cmek
+                else "encrypted at rest by default (Google-managed key)",
                 purpose=Purpose.SYMMETRIC,
                 quantum_risk=QuantumRisk.LOW,
             )

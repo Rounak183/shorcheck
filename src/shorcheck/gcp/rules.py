@@ -124,29 +124,75 @@ def policy_3des(asset: Asset) -> list[Finding]:
 # --------------------------------------------------------------------------- Cloud SQL
 
 
+_DB_RULE = {
+    "cloud-sql": (
+        "HYG-GCP-SQL-001",
+        "Cloud SQL",
+        "gcloud sql instances patch INSTANCE --ssl-mode=ENCRYPTED_ONLY",
+        "Cloud SQL Auth Proxy or connectors",
+    ),
+    "alloydb": (
+        "HYG-GCP-ALLOYDB-001",
+        "AlloyDB",
+        "gcloud alloydb instances update INSTANCE "
+        "--cluster CLUSTER --region REGION --ssl-mode=ENCRYPTED_ONLY",
+        "AlloyDB Auth Proxy or language connectors",
+    ),
+}
+
+
 @gcp_rule
 def sql_plaintext(asset: Asset) -> list[Finding]:
     if asset.type != AssetType.DATABASE:
         return []
-    mode = asset.properties.get("ssl_mode")
-    if mode != "ALLOW_UNENCRYPTED_AND_ENCRYPTED":
+    service = asset.properties.get("service", "cloud-sql")
+    if service not in _DB_RULE or asset.properties.get("ssl_mode") != (
+        "ALLOW_UNENCRYPTED_AND_ENCRYPTED"
+    ):
         return []
+    rule_id, product, fix, proxy = _DB_RULE[service]
     public = asset.properties.get("public_ip")
     return [
         _f(
             asset,
-            rule_id="HYG-GCP-SQL-001",
-            title=f"Cloud SQL accepts unencrypted connections: {asset.name}",
+            rule_id=rule_id,
+            title=f"{product} accepts unencrypted connections: {asset.name}",
             severity=Severity.HIGH if public else Severity.MEDIUM,
             quantum_risk=QuantumRisk.NONE,
             description="sslMode is ALLOW_UNENCRYPTED_AND_ENCRYPTED, so clients may connect "
             "without TLS and the data then crosses the network in plaintext"
             + (", and the instance has a public IP." if public else ".")
-            + " Connections through the Cloud SQL Auth Proxy or connectors are encrypted "
-            "either way.",
-            recommendation="Set sslMode to ENCRYPTED_ONLY (or "
-            "TRUSTED_CLIENT_CERTIFICATE_REQUIRED): gcloud sql instances patch INSTANCE "
-            "--ssl-mode=ENCRYPTED_ONLY. Clients should verify the server certificate.",
+            + f" Connections through the {proxy} are encrypted either way.",
+            recommendation=f"Set sslMode to ENCRYPTED_ONLY: {fix}. Clients should verify "
+            "the server certificate.",
+            properties={"project": asset.properties.get("project")},
+        )
+    ]
+
+
+@gcp_rule
+def redis_plaintext(asset: Asset) -> list[Finding]:
+    if (
+        asset.type != AssetType.DATABASE
+        or asset.properties.get("service") != "memorystore-redis"
+        or asset.properties.get("encrypted_in_transit")
+    ):
+        return []
+    return [
+        _f(
+            asset,
+            rule_id="HYG-GCP-REDIS-001",
+            title=f"Memorystore Redis without in-transit encryption: {asset.name}",
+            severity=Severity.MEDIUM,
+            quantum_risk=QuantumRisk.NONE,
+            description="Transit encryption is off (the default when the instance was "
+            "created without it), so cached data, and the AUTH string if one is used, cross "
+            "the VPC in plaintext. Memorystore is reachable only from the VPC, which limits "
+            "but does not remove the exposure.",
+            recommendation="Transit encryption can only be chosen when the instance is "
+            "created: create a new one with --transit-encryption-mode=server-authentication "
+            "(clusters: --transit-encryption-mode=server-authentication), point clients at it "
+            "with TLS and the server CA, then delete the old one.",
             properties={"project": asset.properties.get("project")},
         )
     ]

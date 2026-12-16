@@ -245,7 +245,11 @@ whose API is not enabled or not permitted is listed under Coverage and skipped.
 |---|---|---|
 | `load-balancers` | SSL policies (profile, minimum TLS, enabled suites), target HTTPS/SSL proxies, forwarding rules, compute SSL certificates; frontends without a policy get Google's default (COMPATIBLE, TLS 1.0) | `HYG-GCP-TLS-001` minimum TLS below 1.2, `PQC-GCP-TLS-002` RSA key exchange suites, `HYG-GCP-CIPHER-001` 3DES; high when a frontend uses the policy, low when it is unattached |
 | `certificate-manager` | Certificate Manager certificates (all locations) | shared certificate rules: `PQC-CERT-001`, `HYG-CERT-001` expiry, `HYG-CERT-003` small RSA |
-| `cloud-sql` | `sslMode` / `requireSsl`, public IP, server CA certificate | `HYG-GCP-SQL-001` unencrypted connections allowed (high with a public IP) |
+| `cloud-sql` | `sslMode` / `requireSsl`, public IP, server CA certificate, disk encryption key | `HYG-GCP-SQL-001` unencrypted connections allowed (high with a public IP) |
+| `alloydb` | every instance: `sslConfig.sslMode`, public IP, cluster encryption key | `HYG-GCP-ALLOYDB-001` unencrypted connections allowed (high with a public IP) |
+| `memorystore` | Memorystore for Redis instances and clusters: `transitEncryptionMode`, AUTH, encryption key | `HYG-GCP-REDIS-001` no in-transit encryption (the default; it can only be chosen at creation) |
+| `cloud-storage`, `firestore`, `spanner`, `bigtable` | buckets, databases and clusters: location, Google-managed or customer-managed (CMEK) key | inventory only: AES-256 at rest is quantum-safe, and Google's endpoints have no switch to allow plain HTTP |
+| service endpoints | one TLS hello to each Google endpoint the projects' data is reached through (`storage`, `firestore`, `datastore`, `spanner`, `bigtable.googleapis.com`); off with `--no-endpoint-check` | the endpoint rules, owner Google, capped at low |
 | `cloud-kms` | every key ring and key in every location: purpose, algorithm, protection level, rotation, version states (keys whose versions are all destroyed or scheduled for destruction are listed without findings) | `PQC-GCP-KMS-001` RSA decryption keys (key transport), `PQC-GCP-KMS-002` classical signing keys, `PQC-GCP-KMS-PQ-001` post-quantum keys (good news), `HYG-GCP-KMS-001` no or slow rotation |
 | `service-account-keys` | user-managed keys: algorithm, origin, age, disabled (never the key) | `HYG-GCP-SAKEY-001` (high when older than 90 days or smaller than 2048 bits) |
 
@@ -255,6 +259,11 @@ external frontend to check that live. In our test (December 2026) a global
 external Application Load Balancer accepted `X25519MLKEM768` even with a
 COMPATIBLE / TLS 1.0 policy: Google provides the post-quantum key exchange, and the
 SSL policy decides what older clients can fall back to (TLS 1.0, RSA key exchange).
+
+In our test (December 2026) the Storage, Firestore, Datastore, Spanner and Bigtable
+endpoints all offered `X25519MLKEM768` in TLS 1.3, and also still accepted TLS 1.0 /
+1.1 and RSA key exchange for older clients. That is Google's setting: what you
+control is the client (OpenSSL 3.5+, Go 1.24+).
 
 Tested end to end against a sandbox project with an HTTPS load balancer (one
 frontend with a COMPATIBLE / TLS 1.0 policy, one without a policy), a MODERN
@@ -341,7 +350,7 @@ the summary counts; examples and docs are tagged `example`. Owners come from
 | Spring Boot / Tomcat / Jetty config | line patterns (`.properties`, `.yml`, `.xml`) | `server.ssl.enabled-protocols`, `sslEnabledProtocols`, `ssl.protocol` allowing SSLv3, TLS 1.0, TLS 1.1; `ciphers` with RC4/DES/NULL/EXPORT suites or static-RSA `TLS_RSA_WITH_*` suites |
 | nginx / Apache | line patterns | `ssl_protocols` / `SSLProtocol` allowing SSLv3, TLS 1.0, TLS 1.1; weak `ssl_ciphers`; `ssl_ecdh_curve` with or without `X25519MLKEM768` |
 | `sshd_config` / `ssh_config` | line patterns | `KexAlgorithms` without (or with) `mlkem768x25519` / `sntrup761x25519`, `HostKeyAlgorithms`, legacy `Ciphers` |
-| Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive), `aws_db_parameter_group` / `aws_rds_cluster_parameter_group` with `rds.force_ssl = 0` or `require_secure_transport = OFF`, `aws_kms_key` key spec and usage (RSA/ECC flagged, ML-DSA as positive), `aws_acm_certificate` `key_algorithm`, RDS `ca_cert_identifier`; `aws_s3_bucket` without any `aws:SecureTransport` deny in the repository (`HYG-CODE-S3-001`); S3 and DynamoDB listed as AES-256 at rest |
+| Terraform | resource blocks | `google_compute_ssl_policy` (`min_tls_version`, `profile`), `aws_lb_listener` `ssl_policy` (old policies; `-PQ-` policies as positive), `aws_db_parameter_group` / `aws_rds_cluster_parameter_group` with `rds.force_ssl = 0` or `require_secure_transport = OFF`, `aws_kms_key` key spec and usage (RSA/ECC flagged, ML-DSA as positive), `aws_acm_certificate` `key_algorithm`, RDS `ca_cert_identifier`; `aws_s3_bucket` without any `aws:SecureTransport` deny in the repository (`HYG-CODE-S3-001`); S3 and DynamoDB listed as AES-256 at rest; `google_sql_database_instance` `ssl_mode` (or `require_ssl = false`, or not set: Cloud SQL's default allows unencrypted connections), `google_alloydb_instance` `ssl_mode`, `google_redis_instance` / `google_redis_cluster` without `transit_encryption_mode`, `google_kms_crypto_key` algorithm (RSA/EC flagged, ML-DSA as positive); Cloud Storage, Firestore, Spanner and Bigtable listed as AES-256 at rest |
 | Dependencies | manifests and lockfiles: `requirements*.txt`, `pyproject.toml`, `Pipfile(.lock)`, `poetry.lock`, `uv.lock`, `package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `go.mod`, `pom.xml`, `build.gradle(.kts)`, `libs.versions.toml`, `Cargo.toml/.lock` | every crypto library (pyca `cryptography`, PyCryptodome, PyJWT, `jose`, `node-forge`, `golang.org/x/crypto`, BouncyCastle, jjwt, Nimbus, `ring`, ...) in the inventory with what it offers, post-quantum ones (liboqs, CIRCL, `@noble/post-quantum`, `ml-kem`) marked green; findings only for libraries that are unmaintained or superseded (`pycrypto`, `ecdsa`, `crypto-js`, `dgrijalva/jwt-go`, `square/go-jose`, `bcprov-jdk15on`, `com.jcraft:jsch`), and for a `go.mod` below Go 1.24 (no hybrid ML-KEM in `crypto/tls` by default). A package declared in a manifest is reported there, one only in a lockfile is reported as possibly transitive. Not a CVE scanner |
 | any text file | line patterns | committed PEM private keys (path and key type only, never the key); database connection strings with `sslmode=disable\|allow\|prefer`, `ssl-mode=DISABLED\|PREFERRED`, `useSSL=false` |
 

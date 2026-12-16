@@ -42,8 +42,13 @@ Dockerfiles and base images).
 
 ## M2: Google Cloud collectors
 
-**Done in 0.5.0** (`shorcheck gcp`); diff mode (`--baseline`) in 0.6.0. Still
-to do: GKE ingress / Gateway TLS, Cloud Run and App Engine custom domains, VPN (IKE).
+**Done in 0.5.0** (`shorcheck gcp`); diff mode (`--baseline`) in 0.6.0. Data in
+Google Cloud (AlloyDB TLS mode, Memorystore for Redis in-transit encryption, Cloud
+Storage, Firestore/Datastore, Spanner and Bigtable at rest, a live TLS test of the
+Google endpoints in use; Terraform checks for Cloud SQL `ssl_mode`, AlloyDB,
+Memorystore, Cloud KMS algorithms and storage): **done in 0.13.0**. Still to do: GKE
+ingress / Gateway TLS, Cloud Run and App Engine custom domains, Pub/Sub, BigQuery,
+VPN (IKE).
 
 Read the configuration behind the endpoints, so findings can be attributed to the
 setting and the owner that controls it (provider vs. team).

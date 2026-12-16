@@ -249,8 +249,16 @@ read-only:
 shorcheck gcp --project shorcheck-sandbox
 ```
 
-The sandbox is empty now (0 findings). For a real project,
-`deploy/gcp/shorcheck-reader-role.yaml` in the repo is the minimal read-only role.
+The sandbox is empty now (0 findings). On a real project it reads load balancers and
+certificates, Cloud SQL and AlloyDB (are unencrypted connections allowed?),
+Memorystore for Redis (is in-transit encryption on?), Cloud KMS keys, and the
+buckets and databases (Cloud Storage, Firestore, Spanner, Bigtable: AES-256 at rest,
+Google's or your key). It also tests the TLS of the Google endpoints those services
+are reached through: in December 2026 they all offered the post-quantum hybrid.
+
+To scan a project you don't own (a client's), ask its admin to grant the read-only
+role in `deploy/gcp/shorcheck-reader-role.yaml` to your account, then
+`shorcheck gcp --project THEIR-PROJECT`. The scan only reads configuration.
 
 **AWS.** Uses the `shorcheck-test` profile (the internal dev legacy account).
 Read-only: the client refuses anything but Describe/List/Get calls. If the login

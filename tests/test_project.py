@@ -422,3 +422,90 @@ def test_tls_only_policy_anywhere_in_the_repo_clears_the_s3_finding(tmp_path):
     repo = _repo(tmp_path, {"infra/main.tf": TF_DATA, "infra/policy.tf": TLS_ONLY_TF})
     r = scan_code([str(repo)])
     assert not any(f.rule_id == "HYG-CODE-S3-001" for f in r.findings)
+
+
+TF_GCP = """
+resource "google_sql_database_instance" "main" {
+  name             = "main"
+  database_version = "POSTGRES_16"
+  settings {
+    tier = "db-custom-2-7680"
+    ip_configuration {
+      ipv4_enabled = true
+      ssl_mode     = "ALLOW_UNENCRYPTED_AND_ENCRYPTED"
+    }
+  }
+}
+
+resource "google_sql_database_instance" "safe" {
+  name = "safe"
+  settings {
+    ip_configuration {
+      ssl_mode = "ENCRYPTED_ONLY"
+    }
+  }
+}
+
+resource "google_redis_instance" "cache" {
+  name           = "cache"
+  memory_size_gb = 1
+}
+
+resource "google_redis_instance" "sessions" {
+  name                    = "sessions"
+  memory_size_gb          = 1
+  transit_encryption_mode = "SERVER_AUTHENTICATION"
+}
+
+resource "google_alloydb_instance" "primary" {
+  instance_id   = "primary"
+  instance_type = "PRIMARY"
+  client_connection_config {
+    ssl_config {
+      ssl_mode = "ENCRYPTED_ONLY"
+    }
+  }
+}
+
+resource "google_kms_crypto_key" "wrap" {
+  name     = "wrap"
+  purpose  = "ASYMMETRIC_DECRYPT"
+  version_template {
+    algorithm = "RSA_DECRYPT_OAEP_3072_SHA256"
+  }
+}
+
+resource "google_kms_crypto_key" "pq" {
+  name    = "pq"
+  purpose = "ASYMMETRIC_SIGN"
+  version_template {
+    algorithm = "PQ_SIGN_ML_DSA_65"
+  }
+}
+
+resource "google_storage_bucket" "uploads" {
+  name     = "uploads"
+  location = "EU"
+}
+
+resource "google_firestore_database" "default" {
+  name        = "(default)"
+  location_id = "eur3"
+  type        = "FIRESTORE_NATIVE"
+}
+"""
+
+
+def test_terraform_gcp_data_settings(tmp_path):
+    repo = _repo(tmp_path, {"infra/main.tf": TF_GCP})
+    r = scan_code([str(repo)])
+    titles = sorted(f.title for f in r.findings)
+    assert titles == [
+        "Classical key agreement or key transport in code: RSA_DECRYPT_OAEP_3072_SHA256 "
+        "(Cloud KMS)",
+        "Database connection without enforced TLS: ssl_mode = "
+        "ALLOW_UNENCRYPTED_AND_ENCRYPTED, transit_encryption_mode not set",
+        "Post-quantum algorithm in use: PQ_SIGN_ML_DSA_65",
+    ]
+    uses = {c.algorithm for a in r.assets for c in a.crypto_uses}
+    assert {"AES-256 (Cloud Storage at rest)", "AES-256 (Firestore at rest)"} <= uses

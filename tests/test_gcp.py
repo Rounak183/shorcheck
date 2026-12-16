@@ -247,6 +247,98 @@ RESPONSES: dict[str, dict] = {
 }
 
 
+KEY = f"projects/{P}/locations/europe-west1/keyRings/data/cryptoKeys/cmek"
+RESPONSES.update(
+    {
+        "https://storage.googleapis.com/storage/v1/b": {
+            "items": [
+                {"name": "demo-uploads", "location": "EU"},
+                {
+                    "name": "demo-secure",
+                    "location": "EUROPE-WEST1",
+                    "encryption": {"defaultKmsKeyName": KEY},
+                },
+            ]
+        },
+        f"https://firestore.googleapis.com/v1/projects/{P}/databases": {
+            "databases": [
+                {
+                    "name": f"projects/{P}/databases/(default)",
+                    "locationId": "eur3",
+                    "type": "FIRESTORE_NATIVE",
+                }
+            ]
+        },
+        f"https://spanner.googleapis.com/v1/projects/{P}/instances": {
+            "instances": [
+                {
+                    "name": f"projects/{P}/instances/orders",
+                    "config": f"projects/{P}/instanceConfigs/regional-europe-west1",
+                }
+            ]
+        },
+        f"https://spanner.googleapis.com/v1/projects/{P}/instances/orders/databases": {
+            "databases": [
+                {
+                    "name": f"projects/{P}/instances/orders/databases/main",
+                    "encryptionConfig": {"kmsKeyName": KEY},
+                }
+            ]
+        },
+        f"https://bigtableadmin.googleapis.com/v2/projects/{P}/instances": {"instances": []},
+        f"https://redis.googleapis.com/v1/projects/{P}/locations/-/instances": {
+            "instances": [
+                {
+                    "name": f"projects/{P}/locations/europe-west1/instances/cache",
+                    "redisVersion": "REDIS_7_2",
+                    "transitEncryptionMode": "DISABLED",
+                },
+                {
+                    "name": f"projects/{P}/locations/europe-west1/instances/sessions",
+                    "redisVersion": "REDIS_7_2",
+                    "transitEncryptionMode": "SERVER_AUTHENTICATION",
+                    "authEnabled": True,
+                },
+            ]
+        },
+        f"https://redis.googleapis.com/v1/projects/{P}/locations/-/clusters": {
+            "clusters": [
+                {
+                    "name": f"projects/{P}/locations/europe-west1/clusters/big",
+                    "transitEncryptionMode": "TRANSIT_ENCRYPTION_MODE_SERVER_AUTHENTICATION",
+                }
+            ]
+        },
+        f"https://alloydb.googleapis.com/v1/projects/{P}/locations/-/clusters": {
+            "clusters": [
+                {
+                    "name": f"projects/{P}/locations/europe-west1/clusters/analytics",
+                    "databaseVersion": "POSTGRES_16",
+                    "encryptionConfig": {"kmsKeyName": KEY},
+                }
+            ]
+        },
+        f"https://alloydb.googleapis.com/v1/projects/{P}/locations/-/clusters/-/instances": {
+            "instances": [
+                {
+                    "name": f"projects/{P}/locations/europe-west1/clusters/analytics/"
+                    "instances/primary",
+                    "instanceType": "PRIMARY",
+                    "sslConfig": {"sslMode": "ALLOW_UNENCRYPTED_AND_ENCRYPTED"},
+                    "networkConfig": {"enablePublicIp": True},
+                },
+                {
+                    "name": f"projects/{P}/locations/europe-west1/clusters/analytics/"
+                    "instances/reader",
+                    "instanceType": "READ_POOL",
+                    "sslConfig": {"sslMode": "ENCRYPTED_ONLY"},
+                },
+            ]
+        },
+    }
+)
+
+
 class FakeClient(GcpClient):
     def __init__(self, responses=None, fail: dict[str, ApiError] | None = None):
         super().__init__(token="fake")
@@ -267,7 +359,7 @@ class FakeClient(GcpClient):
 
 @pytest.fixture(scope="module")
 def result():
-    return scan_gcp([P], client=FakeClient())
+    return scan_gcp([P], client=FakeClient(), probe_endpoints=False)
 
 
 def _rules(result):
@@ -536,7 +628,98 @@ def test_cli_gcp(monkeypatch, tmp_path):
     assert "Google Cloud report" in out.read_text()
     assert (
         cli.main(
-            ["gcp", "--project", P, "--format", "json", "--out", str(out), "--fail-on", "high"]
+            [
+                "gcp",
+                "--project",
+                P,
+                "--no-endpoint-check",
+                "--format",
+                "json",
+                "--out",
+                str(out),
+                "--fail-on",
+                "high",
+            ]
         )
         == 1
     )
+
+
+def test_storage_inventory(result):
+    stores = {a.name: a for a in result.assets if a.type == AssetType.STORAGE}
+    assert set(stores) == {
+        "Cloud Storage bucket demo-uploads (eu)",
+        "Cloud Storage bucket demo-secure (europe-west1)",
+        "Firestore database (default) (eur3)",
+        "Spanner database orders/main (regional-europe-west1)",
+    }
+    secure = stores["Cloud Storage bucket demo-secure (europe-west1)"]
+    assert secure.properties["encryption"] == "AES-256, customer-managed key data/cmek"
+    assert secure.crypto_uses[0].quantum_risk == QuantumRisk.LOW
+    assert stores["Cloud Storage bucket demo-uploads (eu)"].properties["encryption"] == (
+        "AES-256, Google-managed key"
+    )
+    # inventory only: no findings on stores
+    assert not any(f.asset_id in {a.id for a in stores.values()} for f in result.findings)
+
+
+def test_memorystore_and_alloydb(result):
+    by_rule: dict = {}
+    for f in result.findings:
+        by_rule.setdefault(f.rule_id, []).append(f)
+    redis = by_rule["HYG-GCP-REDIS-001"]
+    assert [f.title for f in redis] == [
+        "Memorystore Redis without in-transit encryption: Memorystore Redis cache (europe-west1)"
+    ]
+    alloy = by_rule["HYG-GCP-ALLOYDB-001"]
+    assert len(alloy) == 1 and "primary" in alloy[0].title and alloy[0].severity.value == "high"
+    dbs = {a.name: a for a in result.assets if a.type == AssetType.DATABASE}
+    assert dbs["Memorystore Redis cluster big (europe-west1)"].properties["encrypted_in_transit"]
+    assert not dbs["Memorystore Redis cache (europe-west1)"].crypto_uses
+
+
+def test_markdown_lists_storage(result):
+    md = render_markdown(result)
+    assert "## Storage (Cloud Storage, Firestore, Spanner, Bigtable)" in md
+    assert "customer-managed key data/cmek" in md
+
+
+def test_google_endpoints_probed_once_each(monkeypatch):
+    import shorcheck.scanner as scanner
+    from shorcheck.model import Asset, Evidence, Finding, Owner, OwnerKind, ScanResult, Severity
+
+    seen = {}
+    ep = Asset(
+        id="ep",
+        type=AssetType.ENDPOINT,
+        name="storage.googleapis.com:443",
+        owner=Owner(OwnerKind.UNKNOWN, "x"),
+    )
+    hot = Finding(
+        rule_id="PQC-TLS-001",
+        title="t",
+        severity=Severity.HIGH,
+        quantum_risk=QuantumRisk.HIGH,
+        asset_id="ep",
+        owner=ep.owner,
+        description="d",
+        recommendation="r",
+        evidence=[Evidence(method="tls", target="ep", timestamp="t", result={})],
+    )
+
+    def fake_scan(tls, ssh, **kw):
+        seen["tls"] = tls
+        return ScanResult("shorcheck", "0", "t0", "t1", [], {}, [ep], [hot])
+
+    monkeypatch.setattr(scanner, "scan", fake_scan)
+    res = scan_gcp([P], client=FakeClient(), only=["cloud-storage", "firestore", "spanner"])
+    assert seen["tls"] == [
+        ("storage.googleapis.com", 443),
+        ("firestore.googleapis.com", 443),
+        ("spanner.googleapis.com", 443),
+    ]
+    st = next(a for a in res.assets if a.type == AssetType.CLOUD_PROJECT).properties["collectors"]
+    assert st["service-endpoints"]["resources"] == 3
+    f = next(f for f in res.findings if f.asset_id == "ep")
+    assert f.severity == Severity.LOW and f.owner.name == "Google"
+    assert "Google runs this endpoint" in f.description
