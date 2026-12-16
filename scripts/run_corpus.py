@@ -8,6 +8,7 @@ Writes into OUT:
   SUMMARY.md          one table for all repos, then the top findings per repo
   <org>__<repo>.json  the full scan result per repo (the data model)
   <org>__<repo>.md    the full Markdown report per repo
+  <org>__<repo>.html  the same as one HTML page with charts
 
 Read-only like the scanner itself: repos are shallow-cloned into a temp folder
 and deleted afterwards; nothing from them is executed.
@@ -25,6 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))  # run from a checkout without installing
 
 from shorcheck.codescan import scan_code  # noqa: E402
 from shorcheck.codescan.source import repo_name  # noqa: E402
+from shorcheck.htmlreport import render_html  # noqa: E402
 from shorcheck.report import code_summary, render_code_markdown  # noqa: E402
 
 TOP_FINDINGS = 10
@@ -65,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         wall = time.monotonic() - t0  # includes the clone
         (out / f"{slug(url)}.json").write_text(result.to_json() + "\n")
         (out / f"{slug(url)}.md").write_text(render_code_markdown(result))
+        (out / f"{slug(url)}.html").write_text(render_html(result))
         errors = result.environment.get("errors", {})
         if errors:
             rows.append(f"| {repo_name(url)} | error: {errors[url]} | | | | | | |")
