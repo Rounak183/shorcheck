@@ -273,7 +273,9 @@ one that uses the default `*.cloudfront.net` certificate.
 
 Files are read as text. Nothing from the repository is imported, built, executed
 or installed. Skipped: `.git`, `node_modules`, `.venv`/`venv`, `dist`, `build`,
-`vendor`, `third_party`, Maven/Gradle `target`/`.gradle` and similar folders, minified bundles, binary files and
+`vendor`, `third_party`, Maven/Gradle `target`/`.gradle` and similar folders,
+nested worktree checkouts (`.claude/worktrees/`, any folder whose `.git` points into
+`.../worktrees/`, so files are not counted twice), minified bundles, binary files and
 files over 1 MB. Findings in test folders/files are tagged `test` and left out of
 the summary counts; examples and docs are tagged `example`. Owners come from
 `--owner` or the repository's `CODEOWNERS`.
@@ -364,7 +366,9 @@ source of the other formats. Code scans can also be written as SARIF 2.1.0
 findings by quantum risk and by severity, top algorithms or issues, an
 endpoint or TLS-policy matrix, and a findings list with severity and quantum-risk
 filters, search and expandable evidence (redacted snippet and reproduce command).
-With `--baseline` it leads with new, worse and fixed counts and can filter to new
+When nothing is found it says so plainly, and the inventory explains why each
+use it saw is not a finding (for example `usedforsecurity=False`, or HMAC). With
+`--baseline` it leads with new, worse and fixed counts and can filter to new
 findings only. The page makes no network requests (styles, script and data are
 inline, behind a strict Content-Security-Policy), so it opens from disk and can be
 attached to a ticket. It carries the same redacted metadata as the Markdown report.

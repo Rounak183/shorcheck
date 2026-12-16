@@ -192,9 +192,25 @@ def _policy_rows(result: ScanResult) -> list[dict]:
     return rows
 
 
+def _no_finding_reason(c) -> str:
+    """Why a code inventory entry produced no finding, in a few words."""
+    note = ((c.evidence[0].result or {}).get("note") if c.evidence else "") or ""
+    if note:
+        return note
+    if c.quantum_risk.value == "none":
+        return "already post-quantum"
+    if c.purpose.value == "symmetric":
+        return "symmetric (HMAC/AES): not broken by a quantum computer at 256 bits"
+    if c.purpose.value == "hash":
+        return "hash, not a security use"
+    return "listed for the inventory"
+
+
 def _inventory(result: ScanResult, include_tests: bool) -> list[dict]:
     rows = []
     by_asset = Counter(f.asset_id for f in result.findings if _counted(f, include_tests))
+    # evidence targets that ended up in a finding (code scans: repo:path:line)
+    in_finding = {e.target for f in result.findings for e in f.evidence}
     skip = (AssetType.REPOSITORY, AssetType.CLOUD_PROJECT)
     for a in result.assets:
         if a.type in skip or not a.crypto_uses:
@@ -202,15 +218,21 @@ def _inventory(result: ScanResult, include_tests: bool) -> list[dict]:
         if a.type == AssetType.SOURCE_FILE and not include_tests:
             if a.properties.get("code_kind") == "test":
                 continue
-        uses = {}
+        uses: dict[str, list] = {}
         for c in a.crypto_uses:
-            uses.setdefault(c.algorithm, c.quantum_risk.value)
+            if c.algorithm in uses:
+                continue
+            reason = ""
+            if a.type == AssetType.SOURCE_FILE and c.evidence:
+                if c.evidence[0].target not in in_finding:
+                    reason = _clip(_no_finding_reason(c), 120)
+            uses[c.algorithm] = [_clip(c.algorithm, 60), c.quantum_risk.value, reason]
         rows.append(
             {
                 "name": _clip(a.name, 200),
                 "type": a.type.value,
                 "owner": _clip(a.owner.name, 120),
-                "uses": [[_clip(k, 60), v] for k, v in uses.items()],
+                "uses": list(uses.values()),
                 "findings": by_asset.get(a.id, 0),
             }
         )
@@ -253,6 +275,10 @@ def build_view(result: ScanResult) -> dict:
     if stype == "code":
         repos = [a for a in result.assets if a.type == AssetType.REPOSITORY]
         view["files_scanned"] = sum(a.properties.get("files_scanned") or 0 for a in repos)
+        langs: Counter = Counter()
+        for a in repos:
+            langs.update(a.properties.get("files_by_language") or {})
+        view["languages"] = dict(langs.most_common())
         view["repos"] = [
             {"name": a.name, "commit": (a.properties.get("commit") or "")[:12]} for a in repos
         ]
@@ -377,6 +403,11 @@ border-bottom:1px solid var(--line);cursor:pointer;align-items:start}
 .tag{font-size:11px;border-radius:4px;padding:0 6px;margin-left:6px;vertical-align:1px;border:1px solid var(--line);color:var(--text-2)}
 .tag.new{border-color:var(--crit);color:var(--bad-text)}
 .count{color:var(--text-3);font-size:12.5px}
+.use{margin:2px 0}.why{color:var(--text-3);font-size:12px;margin-left:8px}
+.allclear{display:flex;gap:16px;align-items:flex-start;margin-bottom:14px}
+.allclear .mark{flex:none;width:40px;height:40px;border-radius:50%;background:var(--q-none);color:#fff;
+display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
+.allclear h2{font-size:18px;margin:2px 0 6px}.allclear p{margin:4px 0;color:var(--text-2);max-width:820px}
 .foot{margin-top:28px;color:var(--text-3);font-size:12px}
 .foot li{margin:3px 0}
 .tip{position:fixed;pointer-events:none;background:var(--text);color:var(--bg);font-size:12px;
@@ -462,8 +493,26 @@ if (D.baseline) {
     k.append(kpi(`${pq}/${D.endpoints.length}`, "endpoints with PQ key exchange", "hybrid ML-KEM offered", "--q-none"));
   } else {
     const pct = mixTotal ? Math.round(100 * mix.none / mixTotal) : 0;
-    k.append(kpi(mixTotal ? pct + "%" : "–", "public-key crypto already PQ", `${mix.none} of ${mixTotal} uses found`, "--q-none"));
+    k.append(mixTotal
+      ? kpi(pct + "%", "public-key crypto already PQ", `${mix.none} of ${mixTotal} uses found`, "--q-none")
+      : kpi("0", "public-key crypto uses", "nothing here for a quantum computer to break", "--q-none"));
   }
+}
+
+// nothing found: say so plainly instead of empty charts
+const allClear = !D.baseline && D.counted === 0 && !Object.keys(D.errors).length;
+if (allClear) {
+  const langs = D.languages ? Object.entries(D.languages).map(([l, n]) => `${n} ${l}`).join(", ") : "";
+  const what = D.scan_type === "code"
+    ? `shorcheck read ${D.files_scanned} files${langs ? " (" + langs + ")" : ""} and found no quantum-vulnerable or weak cryptography in production code.`
+    : `No findings across ${D.assets} assets.`;
+  const box = el("div", {class:"card allclear"}, el("div", {class:"mark", "aria-hidden":"true"}, "✓"),
+    el("div", {}, el("h2", {}, "No findings"), el("p", {}, what),
+      D.tests_excluded ? el("p", {}, `${D.tests_excluded} finding(s) in test code are not counted: click “include test code” below to see them.`) : null,
+      D.inventory.length ? el("p", {}, "The inventory below lists the cryptography that was seen, and why each use is not a finding.") : null,
+      D.scan_type === "code" ? el("p", {}, "Not covered by a code scan: TLS at the load balancer or ingress, dependencies, and algorithms chosen at runtime. Check deployed endpoints with “shorcheck scan” and cloud settings with “shorcheck aws” or “shorcheck gcp”.") : null));
+  $("#kpis").after(box);
+  for (const id of ["#risk-chart", "#bars-chart"]) $(id).closest(".grid").remove();
 }
 
 // stacked bars
@@ -478,8 +527,10 @@ function stacked(target, data, order, varmap, labels){
   for (const x of order) lg.append(el("span", {}, el("span", {class:"dot", style:`background:var(${varmap[x]})`}), x, el("b", {}, data[x] || 0)));
   target.append(bar, lg);
 }
-stacked($("#risk-chart"), byRisk, RISK, RISK_VAR, RISK_LABEL);
-stacked($("#sev-chart"), bySev, SEV, SEV_VAR);
+if (!allClear) {
+  stacked($("#risk-chart"), byRisk, RISK, RISK_VAR, RISK_LABEL);
+  stacked($("#sev-chart"), bySev, SEV, SEV_VAR);
+}
 stacked($("#mix-chart"), mix, ["high","medium","none"], RISK_VAR, RISK_LABEL);
 if (!mixTotal) $("#mix-card").remove();
 
@@ -494,7 +545,7 @@ function bars(target, pairs, max){
   target.append(g);
 }
 const sortPairs = o => Object.entries(o).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-if (D.scan_type === "code") {
+if (allClear) { /* no charts */ } else if (D.scan_type === "code") {
   $("#bars-title").textContent = "Algorithms found";
   $("#bars-desc").textContent = "Findings by the algorithm they flag (production code).";
   bars($("#bars-chart"), sortPairs(cnt(counted.filter(f => f.algorithm), "algorithm")));
@@ -567,7 +618,11 @@ const allSev = cnt(D.findings, "severity"), allRisk = cnt(D.findings, "risk");
 function recount(){
   const pool = D.findings.filter(f => state.tests || !f.test);
   const by = {sev: cnt(pool, "severity"), risk: cnt(pool, "risk")};
-  for (const c of fbox.querySelectorAll("button[data-key]")) $(".c", c).textContent = by[c.dataset.key][c.dataset.v] || 0;
+  for (const c of fbox.querySelectorAll("button[data-key]")) {
+    const n = by[c.dataset.key][c.dataset.v] || 0;
+    $(".c", c).textContent = n;
+    c.hidden = !n && !state[c.dataset.key].has(c.dataset.v);
+  }
 }
 fbox.append(el("span", {class:"count"}, "Severity"));
 chipRow(SEV, "sev", SEV_VAR, allSev);
@@ -637,7 +692,8 @@ if (D.inventory.length) {
   const tb = el("tbody");
   for (const a of D.inventory) tb.append(el("tr", {},
     el("td", {class:"mono", style:"overflow-wrap:anywhere;min-width:220px;max-width:420px"}, a.name), el("td", {}, a.type),
-    el("td", {}, a.uses.map(([alg, r]) => { const p = pill(r, RISK_VAR, alg); hover(p, `${alg}: quantum risk ${r}`); return [p, " "]; })),
+    el("td", {}, a.uses.map(([alg, r, why]) => { const p = pill(r, RISK_VAR, alg); hover(p, `${alg}: quantum risk ${r}`);
+      return why ? el("div", {class:"use"}, p, el("span", {class:"why"}, "no finding: " + why)) : [p, " "]; })),
     el("td", {class:"count"}, a.owner), el("td", {}, a.findings)));
   t.append(tb); $("#inventory").append(t);
   $("#inv-count").textContent = `${D.inventory.length} assets`;

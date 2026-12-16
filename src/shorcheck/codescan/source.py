@@ -169,12 +169,31 @@ class WalkStats:
     by_language: dict[str, int] = field(default_factory=dict)
 
 
+def _is_worktree(parent: Path, name: str) -> bool:
+    """A second checkout of the same repository inside it: skip, or every file counts twice.
+
+    ``.claude/worktrees/`` holds Claude Code's working copies; more generally any
+    sub-folder whose ``.git`` is a file pointing into ``.../worktrees/`` is a
+    ``git worktree`` checkout.
+    """
+    if name == "worktrees" and parent.name == ".claude":
+        return True
+    marker = parent / name / ".git"
+    try:
+        if marker.is_file() and not marker.is_symlink():
+            head = marker.read_text(encoding="utf-8", errors="replace")[:500]
+            return head.startswith("gitdir:") and "/worktrees/" in head.replace("\\", "/")
+    except OSError:
+        return False
+    return False
+
+
 def walk(root: Path, stats: WalkStats) -> Iterator[SourceFile]:
     """Yield every text file under ``root`` worth scanning. Symlinks are not followed."""
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         keep = []
         for d in dirnames:
-            if d in SKIP_DIRS or d.endswith(".egg-info"):
+            if d in SKIP_DIRS or d.endswith(".egg-info") or _is_worktree(Path(dirpath), d):
                 stats.skipped_dirs += 1
             else:
                 keep.append(d)

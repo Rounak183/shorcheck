@@ -88,3 +88,50 @@ def test_cli_html(tmp_path, capsys):
     out = tmp_path / "r.html"
     assert main(["code", str(repo), "--format", "html", "--out", str(out)]) == 0
     assert _data(out.read_text())["findings"]
+
+
+def _clean_repo(tmp_path):
+    """No quantum-vulnerable crypto: HS256 JWT, a declared non-security MD5, SHA-1 in a test,
+    plus a Claude Code worktree copy and a nested git worktree that must not be scanned."""
+    repo = tmp_path / "svc"
+    (repo / "core").mkdir(parents=True)
+    (repo / "test").mkdir()
+    (repo / "core" / "auth.py").write_text(
+        "import jwt\ndef make(p, k):\n    return jwt.encode(p, k, algorithm='HS256')\n"
+    )
+    (repo / "core" / "img.py").write_text(
+        "import hashlib\ndef key(b):\n    return hashlib.md5(b, usedforsecurity=False).hexdigest()\n"
+    )
+    (repo / "test" / "test_x.py").write_text("import hashlib\nhashlib.sha1(b'x')\n")
+    copy = repo / ".claude" / "worktrees" / "feature-x" / "core"
+    copy.mkdir(parents=True)
+    (copy / "auth.py").write_text((repo / "core" / "auth.py").read_text())
+    (copy / "rsa.py").write_text(
+        "from cryptography.hazmat.primitives.asymmetric import rsa\n"
+        "rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"
+    )
+    wt = repo / "other-checkout"
+    wt.mkdir()
+    (wt / ".git").write_text("gitdir: /somewhere/svc/.git/worktrees/other-checkout\n")
+    (wt / "md5.py").write_text("import hashlib\nhashlib.md5(b'x')\n")
+    return repo
+
+
+def test_worktree_copies_are_not_scanned(tmp_path):
+    result = scan_code([str(_clean_repo(tmp_path))])
+    paths = {a.properties.get("path") for a in result.assets if a.type.value == "source-file"}
+    assert not any(p.startswith((".claude/", "other-checkout/")) for p in paths)
+    assert "core/auth.py" in paths
+
+
+def test_all_clear_view_explains_inventory(tmp_path):
+    result = scan_code([str(_clean_repo(tmp_path))])
+    view = build_view(result)
+    assert view["counted"] == 0 and view["tests_excluded"] == 1
+    assert view["languages"].get("python") == 3
+    reasons = {u[0]: u[2] for row in view["inventory"] for u in row["uses"]}
+    assert "usedforsecurity=False" in reasons["MD5"]
+    assert "symmetric" in reasons["JWT HS256 (HMAC)"]
+    assert view["crypto_mix"] == {"high": 0, "medium": 0, "none": 0}
+    html = render_html(result)
+    assert "No findings" in html  # the all-clear card text is in the page script
