@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shorcheck"
-version = "0.9.1"
+version = "0.10.0"
 description = "Post-quantum cryptography inventory for code, cloud and live endpoints."
 readme = "README.md"
 license = { text = "Apache-2.0" }
